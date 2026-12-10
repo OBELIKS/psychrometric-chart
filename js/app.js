@@ -53,8 +53,9 @@
   let editIdx = -1;
   let editKind = '';   // 'point' (start form) or 'step' (process step form)
   let stepFromTouched = false;
-  /** Target of each process, remembered while switching between the process buttons (SI values). */
-  const stepMem = { cool: { k: 't', v: 14 }, heat: { k: 't', v: 22 }, steam: { k: 'RH', v: 0.5 }, adiabatic: { k: 'RH', v: 0.9 } };
+  /** Targets the user typed, per process (SI), kept while switching between the process buttons until a step is added. */
+  let stepMem = {};
+  let typed = false;   // the target in the step form was typed or chosen by the user (else it is a suggestion)
   let curType = 'cool';
   const stepType = () => { const r = document.querySelector('input[name="step-type"]:checked'); return r ? r.value : 'cool'; };
   function setStepType(v) {
@@ -742,6 +743,7 @@
     $('btn-cancel-edit').hidden = false;
     msg('add-msg', tr('msgEditing', { n: name(i) }), true);
     renderTables();
+    updatePreview();
     showSection('start-section', 'in-a-val');
   }
 
@@ -765,6 +767,7 @@
     renderTables();
     $('step-from').value = 'p' + st.from;
     stepFromTouched = true;
+    updatePreview();
     showSection('step-section', 'step-val');
   }
 
@@ -779,6 +782,7 @@
   function endEdit(silent) {
     editIdx = -1;
     editKind = '';
+    typed = false;
     $('btn-add').hidden = false;
     $('btn-update').hidden = true;
     $('btn-cancel-edit').hidden = true;
@@ -786,7 +790,7 @@
     $('btn-step-update').hidden = true;
     $('btn-step-cancel').hidden = true;
     $('pt-name').value = '';
-    if (!silent) renderTables();
+    if (!silent) { renderTables(); updatePreview(); }
   }
 
   function updateStep() {
@@ -885,18 +889,38 @@
     q.pts.push(pt.id);
     S.activeSeq = q.id;
     stepFromTouched = false;
+    typed = false;
+    stepMem = {};
     msg('step-msg', tr('msgStepAdded', { n: S.points.length }) + note, true);
     refresh();
   }
-  /** Switching the process button: remember the target of the old process, show the one of the new process. */
+  /** A target that works from point `from`: heating +10 K, cooling to 14 °C (5 K lower from a cool point), steam +20 % φ, adiabatic to 90 % φ. */
+  function suggestTarget(type, from) {
+    if (!from) return { cool: { k: 't', v: 14 }, heat: { k: 't', v: 22 }, steam: { k: 'RH', v: 0.5 }, adiabatic: { k: 'RH', v: 0.9 } }[type];
+    const rh = P.state(from.t, from.W, pressure()).RH;
+    if (type === 'heat') return { k: 't', v: Math.round(from.t + 10) };
+    if (type === 'cool') return { k: 't', v: from.t > 19 ? 14 : Math.round(from.t - 5) };
+    if (type === 'steam') return { k: 'RH', v: Math.min(0.95, Math.round(rh * 100 + 20) / 100) };
+    return { k: 'RH', v: rh < 0.85 ? 0.9 : 0.95 };
+  }
+  /** Put a suggested target in the step form, unless the user typed one or a step is being edited. */
+  function applySuggestion() {
+    if (typed || editKind === 'step') return;
+    const from = S.points[idxOf(readFrom().fromId)];
+    const sg = suggestTarget(stepType(), from);
+    if ($('step-key').value !== sg.k) buildStepKeys(false, sg.k);
+    writeStepSI(sg);
+  }
+  /** Switching the process button: keep a typed target of the old process, show the typed or a suggested one for the new. */
   function onStepTypeChange() {
     const r = readStepSI();
-    if (editKind !== 'step' && isFinite(r.v)) stepMem[curType] = { k: r.k, v: r.v };
+    if (editKind !== 'step' && typed && isFinite(r.v)) stepMem[curType] = { k: r.k, v: r.v };
     curType = stepType();
-    const m = stepMem[curType];
-    buildStepKeys(false, m.k);
-    if ($('step-key').value === m.k) writeStepSI({ k: m.k, v: m.v });
-    updatePreview();
+    const m = editKind === 'step' ? null : stepMem[curType];
+    typed = !!m;
+    buildStepKeys(false, m ? m.k : suggestTarget(curType, null).k);
+    if (m) writeStepSI(m);
+    updatePreview();   // puts in the suggestion when nothing was typed
   }
 
   /** Clicking a point in the chart: the next step starts there (the end of a sequence continues it, any other point starts a new one). */
@@ -931,6 +955,7 @@
   }
   /** Show what the forms would add: as text under each form, and in the chart for the form in use. */
   function updatePreview() {
+    applySuggestion();
     const sp = $('start-preview');
     previewData.start = null;
     try {
@@ -1449,7 +1474,9 @@
         if (previewForm === form && !$(sec).contains(document.activeElement)) { previewForm = ''; previewShow(); }
       }, 0));
     }
+    for (const id of ['step-val', 'step-adp']) $(id).addEventListener('input', () => { typed = true; });
     $('step-key').addEventListener('change', () => {
+      typed = true;
       // a bypass factor is a fraction: start from a typical 0,10 instead of a temperature
       if ($('step-key').value === 'adpBf' && !(parseNum($('step-val').value) >= 0 && parseNum($('step-val').value) < 1)) $('step-val').value = fmtInput(0.1, 2);
       stepKeyRows();
