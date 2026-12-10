@@ -11,6 +11,7 @@
   --ok: #2e7d32;
   --accent-hover: #094b8e;
   --accent-tint: #e3eefa;
+  --danger-tint: #fdeceb;
   --hover: #eef3f9;
   --rule: #e7ebf0;           /* table rules */
   --rule-strong: #c9d1db;
@@ -162,6 +163,40 @@ header .project .msg { position: absolute; top: calc(100% + 4px); left: 0; margi
 header .project .msg:empty { display: none; }
 .print-grp { display: inline-flex; gap: 4px; align-items: center; }
 .print-grp select { width: auto; }
+
+/* process step: process as four buttons (native radios, so arrow keys and screen readers work) */
+.proc-types { border: 0; padding: 0; margin: 0 0 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-width: 0; }
+.proc-types legend { padding: 0; margin-bottom: 3px; color: var(--muted); font-size: var(--fs-xs); }
+.seg-btn { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-height: 44px; padding: 4px 6px; border: 1px solid var(--control-border); border-radius: 5px; background: #fff;
+  cursor: pointer; text-align: center; line-height: 1.2; }
+.seg-btn input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.seg-btn small { color: var(--muted); font-size: var(--fs-xs); }
+.seg-btn:hover { background: var(--hover); }
+.seg-btn:has(input:checked) { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.seg-btn:has(input:checked) small { color: #fff; font-weight: 400; }
+.seg-btn:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* live result of the form, before adding */
+.preview { margin: 2px 0 8px; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--accent-tint);
+  font-size: var(--fs-xs); line-height: 1.5; border-radius: 0 4px 4px 0; }
+.preview:empty { display: none; }
+.preview.err { border-left-color: var(--danger); background: var(--danger-tint); color: var(--danger); }
+.preview b { font-weight: 600; }
+
+/* side sections that fold away (settings rarely changed) */
+section.fold { padding: 0; }
+section.fold > details > summary { display: flex; align-items: baseline; gap: 8px; padding: 12px; cursor: pointer; list-style: none; }
+section.fold > details > summary::-webkit-details-marker { display: none; }
+section.fold > details > summary::before { content: "▸"; color: var(--muted); width: 10px; flex: none; transition: transform .15s; }
+section.fold > details[open] > summary::before { transform: rotate(90deg); }
+section.fold > details > summary h2 { margin: 0; }
+section.fold > details > summary .sum-val { margin-left: auto; color: var(--muted); font-size: var(--fs-xs); text-align: right; }
+section.fold > details[open] > summary .sum-val { display: none; }
+section.fold > details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+section.fold > details > :not(summary) { margin-left: 12px; margin-right: 12px; }
+section.fold > details > :last-child { margin-bottom: 12px; }
+@media (prefers-reduced-motion: reduce) { section.fold > details > summary::before { transition: none; } }
 
 /* print / PDF */
 #print-view { display: none; }

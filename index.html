@@ -11,8 +11,8 @@
   <header>
     <h1 data-i18n="appTitle">Psychrometric chart</h1>
     <div class="tabs" role="tablist" data-i18n-aria="tabsLabel" aria-label="Chart type">
-      <button role="tab" id="tab-psy" data-chart="psy" class="active" aria-controls="chart-panel" aria-selected="true" data-i18n="tabPsy">Psychrometric chart (t–x)</button>
-      <button role="tab" id="tab-hx" data-chart="hx" aria-controls="chart-panel" aria-selected="false" tabindex="-1" data-i18n="tabHx">Mollier h–x diagram</button>
+      <button role="tab" id="tab-hx" data-chart="hx" class="active" aria-controls="chart-panel" aria-selected="true" data-i18n="tabHx">Mollier h–x diagram</button>
+      <button role="tab" id="tab-psy" data-chart="psy" aria-controls="chart-panel" aria-selected="false" tabindex="-1" data-i18n="tabPsy">Psychrometric chart (t–x)</button>
     </div>
     <span class="spacer"></span>
     <div class="project">
@@ -40,14 +40,15 @@
         </div>
         <div class="pair">
           <select id="in-a-key" data-i18n-aria="aProp1"></select>
-          <input id="in-a-val" data-i18n-aria="aVal1" type="text" inputmode="decimal" value="25">
+          <input id="in-a-val" aria-describedby="start-preview" data-desc="start-preview" data-i18n-aria="aVal1" type="text" inputmode="decimal" value="25">
           <span class="unit" id="in-a-unit"></span>
         </div>
         <div class="pair">
           <select id="in-b-key" data-i18n-aria="aProp2"></select>
-          <input id="in-b-val" data-i18n-aria="aVal2" type="text" inputmode="decimal" value="50">
+          <input id="in-b-val" aria-describedby="start-preview" data-desc="start-preview" data-i18n-aria="aVal2" type="text" inputmode="decimal" value="50">
           <span class="unit" id="in-b-unit"></span>
         </div>
+        <p class="preview" id="start-preview"></p>
         <div class="row">
           <button id="btn-add" class="primary" data-i18n="startAdd">Add start point</button>
           <button id="btn-update" hidden data-i18n="updatePoint">Update point</button>
@@ -60,36 +61,31 @@
       <section id="step-section">
         <h2 data-i18n="stepTitle">Process step</h2>
         <div class="field">
-          <label for="seq-active" data-i18n="seqLabel">Sequence</label>
-          <select id="seq-active"></select>
-        </div>
-        <div class="field">
-          <label for="step-from" data-i18n="stepFrom">From point</label>
+          <label for="step-from" id="step-from-label" data-i18n="stepCont">Continue from</label>
           <select id="step-from"></select>
         </div>
-        <div class="field">
-          <label for="step-type" data-i18n="stepType">Process</label>
-          <select id="step-type">
-            <option value="cool" data-i18n="ptCool">Cooling</option>
-            <option value="heat" data-i18n="ptHeat">Heating</option>
-            <option value="steam" data-i18n="ptSteam">Steam humidification</option>
-            <option value="adiabatic" data-i18n="ptAdiabatic">Adiabatic humidification</option>
-          </select>
-        </div>
+        <fieldset class="proc-types">
+          <legend data-i18n="stepType">Process</legend>
+          <label class="seg-btn" data-i18n-title="ptHeat"><input type="radio" name="step-type" value="heat"><span data-i18n="btnHeat">Heating</span><small data-i18n="subHeat">x = const.</small></label>
+          <label class="seg-btn" data-i18n-title="ptCool"><input type="radio" name="step-type" value="cool" checked><span data-i18n="btnCool">Cooling</span><small data-i18n="subCool">coil</small></label>
+          <label class="seg-btn" data-i18n-title="ptSteam"><input type="radio" name="step-type" value="steam"><span data-i18n="btnSteam">Steam</span><small data-i18n="subSteam">t ≈ const.</small></label>
+          <label class="seg-btn" data-i18n-title="ptAdiabatic"><input type="radio" name="step-type" value="adiabatic"><span data-i18n="btnAdiabatic">Adiabatic</span><small data-i18n="subAdiabatic">h = const.</small></label>
+        </fieldset>
         <div class="pair">
           <select id="step-key" data-i18n-aria="aStepKey"></select>
-          <input id="step-val" data-i18n-aria="aStepVal" type="text" inputmode="decimal" value="14">
+          <input id="step-val" aria-describedby="step-preview" data-desc="step-preview" data-i18n-aria="aStepVal" type="text" inputmode="decimal" value="14">
           <span class="unit" id="step-unit"></span>
         </div>
         <div class="pair" id="step-adp-row" hidden>
           <label for="step-adp" data-i18n="stepAdp" data-i18n-title="adpTitle">ADP</label>
-          <input id="step-adp" data-i18n-aria="aStepAdp" type="text" inputmode="decimal" value="10">
+          <input id="step-adp" aria-describedby="step-preview" data-desc="step-preview" data-i18n-aria="aStepAdp" type="text" inputmode="decimal" value="10">
           <span class="unit" id="step-adp-unit"></span>
         </div>
         <div class="field" id="step-rhmax-row">
           <label for="step-rhmax" data-i18n="stepRhMax">Max. φ at coil outlet</label>
           <select id="step-rhmax"></select>
         </div>
+        <p class="preview" id="step-preview"></p>
         <div class="row">
           <button id="btn-step" class="primary" data-i18n="stepAdd">Add step</button>
           <button id="btn-step-update" class="primary" hidden data-i18n="stepUpdate">Update step</button>
@@ -99,8 +95,9 @@
         <details class="hint-box"><summary data-i18n="hintSummary">How this process works</summary><p class="hint" id="step-hint"></p></details>
       </section>
 
-      <section>
-        <h2 data-i18n="mixTitle">Mix two air streams</h2>
+      <section class="fold">
+        <details data-fold="mix">
+        <summary><h2 data-i18n="mixTitle">Mix two air streams</h2><span class="sum-val" id="sum-mix"></span></summary>
         <div class="mix mix-head"><span data-i18n="mixColPoint">Air stream (point)</span><span data-i18n="mixColFlow">Mass flow</span></div>
         <div class="mix">
           <select id="mix-a" data-i18n-aria="aMixA"></select>
@@ -111,10 +108,12 @@
         <button id="btn-mix" data-i18n="mixAdd">Add mixture point</button>
         <p class="hint" data-i18n="mixHint"></p>
         <p class="msg" id="mix-msg"></p>
+        </details>
       </section>
 
-      <section>
-        <h2 data-i18n="pressureTitle">Air pressure</h2>
+      <section class="fold">
+        <details data-fold="p">
+        <summary><h2 data-i18n="pressureTitle">Air pressure</h2><span class="sum-val" id="sum-p"></span></summary>
         <div class="field">
           <label for="p-mode" data-i18n="setBy">Set by</label>
           <select id="p-mode">
@@ -129,10 +128,12 @@
         </div>
         <p class="hint" id="p-info"></p>
         <p class="msg" id="p-msg"></p>
+        </details>
       </section>
 
-      <section>
-        <h2 data-i18n="rangeTitle">Chart range</h2>
+      <section class="fold">
+        <details data-fold="range">
+        <summary><h2 data-i18n="rangeTitle">Chart range</h2><span class="sum-val" id="sum-range"></span></summary>
         <div class="pair"><label for="r-tmin">t min</label><input id="r-tmin" type="text" inputmode="decimal"><span class="unit u-temp"></span></div>
         <div class="pair"><label for="r-tmax">t max</label><input id="r-tmax" type="text" inputmode="decimal"><span class="unit u-temp"></span></div>
         <div class="pair"><label for="r-wmax">x max</label><input id="r-wmax" type="text" inputmode="decimal"><span class="unit u-hum"></span></div>
@@ -155,10 +156,12 @@
             <select id="en-cat" class="small-select" data-i18n-aria="aEnCat"><option value="I">I</option><option value="II">II</option><option value="III">III</option></select></label>
         </div>
         <p class="hint" data-i18n="comfortHint"></p>
+        </details>
       </section>
 
-      <section>
-        <h2 data-i18n="unitsTitle">Units</h2>
+      <section class="fold">
+        <details data-fold="units">
+        <summary><h2 data-i18n="unitsTitle">Units</h2><span class="sum-val" id="sum-units"></span></summary>
         <div class="row">
           <button data-preset="SI" data-i18n="presetSI">SI (metric)</button>
           <button data-preset="IP" data-i18n="presetIP">IP (imperial)</button>
@@ -171,12 +174,13 @@
             <option value="en-US">1,234.56</option>
           </select>
         </div>
+        </details>
       </section>
     </aside>
 
     <main>
       <div class="chart-wrap" id="chart-panel" role="tabpanel" tabindex="0" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight">
-        <svg id="chart" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Psychrometric chart" aria-describedby="chart-desc"></svg>
+        <svg id="chart" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mollier h–x diagram" aria-describedby="chart-desc"></svg>
         <p id="chart-desc" class="sr-only" data-i18n="chartDesc"></p>
         <div id="tooltip" hidden></div>
         <p class="msg" id="chart-msg"></p>

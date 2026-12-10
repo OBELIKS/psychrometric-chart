@@ -22,7 +22,7 @@
   const newFlow = () => ({ val: 1000 / 3600, kind: 'vol', ref: 0 });
   const DEFAULTS = {
     lang: (navigator.language || '').toLowerCase().startsWith('sl') ? 'sl' : 'en',
-    chart: 'psy',
+    chart: 'hx',   // Mollier h–x diagram first (a saved choice is kept)
     units: Object.assign({}, PRESETS.SI),
     numFmt: 'de-DE',
     pMode: 'alt',
@@ -53,6 +53,15 @@
   let editIdx = -1;
   let editKind = '';   // 'point' (start form) or 'step' (process step form)
   let stepFromTouched = false;
+  /** Target of each process, remembered while switching between the process buttons (SI values). */
+  const stepMem = { cool: { k: 't', v: 14 }, heat: { k: 't', v: 22 }, steam: { k: 'RH', v: 0.5 }, adiabatic: { k: 'RH', v: 0.9 } };
+  let curType = 'cool';
+  const stepType = () => { const r = document.querySelector('input[name="step-type"]:checked'); return r ? r.value : 'cool'; };
+  function setStepType(v) {
+    const r = document.querySelector(`input[name="step-type"][value="${v}"]`);
+    if (r) r.checked = true;
+    curType = v;
+  }
 
   function load() {
     try { return normalize(JSON.parse(localStorage.getItem(STORE_KEY) || 'null')); } catch (e) { return normalize(null); }
@@ -286,6 +295,7 @@
     mapping = Chart.render(svg, chartOpts(S.chart));
     svg.setAttribute('aria-label', tr(S.chart === 'hx' ? 'cHx' : 'cPsy'));
     svg.classList.toggle('click-add', S.clickAdd);
+    previewShow();
     kbShow();
   }
 
@@ -405,26 +415,54 @@
     if (S.points.length > 1 && $('mix-a').value === $('mix-b').value) {
       $('mix-b').value = String(S.points[$('mix-a').value === String(S.points[0].id) ? 1 : 0].id);
     }
-    // active sequence
-    $('seq-active').innerHTML = S.seqs.length
-      ? S.seqs.map(q => `<option value="${q.id}">${esc(seqName(q))}</option>`).join('')
-      : `<option value="0">${esc(tr('noSeq'))}</option>`;
     if (!seqById(S.activeSeq) && S.seqs.length) S.activeSeq = S.seqs[S.seqs.length - 1].id;
-    $('seq-active').value = String(S.seqs.length ? S.activeSeq : 0);
-    // process step start point: by default the last point of the active sequence
-    const sf = $('step-from');
-    const prev = sf.value;
-    sf.innerHTML = opts;
-    const act = seqById(S.activeSeq);
-    const defId = act && act.pts.length ? act.pts[act.pts.length - 1] : (S.points.length ? S.points[S.points.length - 1].id : null);
-    if (stepFromTouched && prev !== '' && idxOf(+prev) >= 0) sf.value = prev;
-    else if (defId !== null) { sf.value = String(defId); stepFromTouched = false; }
+    buildFromSelect();
+  }
+
+  /** Sequences that have a last point to continue from. */
+  const seqEnds = () => S.seqs.filter(q => !q.egg && q.pts.length && idxOf(q.pts[q.pts.length - 1]) >= 0);
+  /**
+   * "Continue from": the end of every sequence (value s<id>), then any point to start a new sequence from (p<id>).
+   * While a step is being edited: just the points (its recipe's start point).
+   */
+  function buildFromSelect() {
+    const sf = $('step-from'), prev = sf.value;
+    const editing = editKind === 'step';
+    $('step-from-label').textContent = tr(editing ? 'stepFrom' : 'stepCont');
+    const pts = S.points.filter(pt => !pt.deco);
+    let html;
+    if (editing) html = pts.map(pt => `<option value="p${pt.id}">${esc(tr('point'))} ${esc(nameById(pt.id))}</option>`).join('');
+    else {
+      html = seqEnds().map(q => `<option value="s${q.id}">${esc(tr('contSeq', { s: seqName(q), p: nameById(q.pts[q.pts.length - 1]) }))}</option>`).join('');
+      if (pts.length) html += `<optgroup label="${escAttr(tr('contNewGroup'))}">` +
+        pts.map(pt => `<option value="p${pt.id}">${esc(tr('contNew', { p: nameById(pt.id) }))}</option>`).join('') + '</optgroup>';
+    }
+    sf.innerHTML = html || `<option value="">${esc(tr('contNone'))}</option>`;
+    const has = v => [...sf.options].some(o => o.value === v);
+    if (stepFromTouched && has(prev)) sf.value = prev;
+    else if (!editing) {
+      // default: continue the active sequence
+      const act = seqById(S.activeSeq);
+      sf.value = act && has('s' + act.id) ? 's' + act.id : sf.options[0].value;
+      stepFromTouched = false;
+    }
+  }
+  /** The chosen start of the next step: {q: sequence it continues or null for a new one, fromId}. */
+  function readFrom() {
+    const v = $('step-from').value || '';
+    if (v[0] === 's') {
+      const q = seqById(+v.slice(1));
+      if (q && q.pts.length) return { q, fromId: q.pts[q.pts.length - 1] };
+    }
+    if (v[0] === 'p') return { q: null, fromId: +v.slice(1) };
+    return { q: null, fromId: NaN };
   }
 
   function refresh() {
     renderChart();
     renderTables();
     save();
+    updatePreview();
   }
 
   /* ---------- language ---------- */
@@ -485,7 +523,7 @@
     const p = pressure();
     const pTxt = `p = ${fmt(U.to('press', p), U.decimals('press'))} ${U.sym('press')}` +
       (S.pMode === 'alt' ? ` (${tr('altitude')} ${fmt(U.to('len', S.altitude), 0)} ${U.sym('len')})` : '');
-    const types = S.printWhat === 'both' ? ['psy', 'hx'] : [S.chart];
+    const types = S.printWhat === 'both' ? ['hx', 'psy'] : [S.chart];
     let html = `<div class="pv-head"><h1>${esc(S.project || tr('appTitle'))}</h1>` +
       `<div>${esc(tr('printDate'))} ${today()} · ${esc(pTxt)}</div></div>`;
     types.forEach((type, k) => {
@@ -594,14 +632,19 @@
     'p-msg': ['p-val'], 'range-msg': ['r-tmin', 'r-tmax', 'r-wmax'],
   };
   const NO_FOCUS = { 'p-msg': 1, 'range-msg': 1 };   // these fire on "change" (leaving the field): never pull focus back
+  /** aria-describedby of a field: an error message id (or none) plus the field's own description (data-desc). */
+  function describedBy(el, msgId) {
+    const v = [msgId, el.dataset.desc].filter(Boolean).join(' ');
+    if (v) el.setAttribute('aria-describedby', v); else el.removeAttribute('aria-describedby');
+  }
   function setInvalid(id, on) {
     const fields = (MSG_FIELDS[id] || []).map($).filter(el => el && !el.closest('[hidden]'));
-    fields.forEach(el => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); });
+    fields.forEach(el => { el.removeAttribute('aria-invalid'); describedBy(el, ''); });
     if (!on) return;
     // mark the fields whose text is not a number; if all are numbers, the problem is the combination: mark all
     let bad = fields.filter(el => !isFinite(parseNum(el.value)));
     if (!bad.length) bad = fields;
-    bad.forEach(el => { el.setAttribute('aria-invalid', 'true'); el.setAttribute('aria-describedby', id); });
+    bad.forEach(el => { el.setAttribute('aria-invalid', 'true'); describedBy(el, id); });
     if (!NO_FOCUS[id] && bad.length && !isFinite(parseNum(bad[0].value))) bad[0].focus({ preventScroll: true });   // only when the cause is clearly this field
   }
   /** Show a message. Announcements go to two fixed regions: errors to the alert region, the rest politely. */
@@ -710,7 +753,7 @@
     const pt = S.points[i], st = pt.step;
     const q = seqOfPoint(pt.id);
     if (q) S.activeSeq = q.id;
-    $('step-type').value = st.type;
+    setStepType(st.type);
     buildStepKeys(false);
     $('step-key').value = st.key;
     writeStepSI({ k: st.key, v: st.val, adp: st.adp });
@@ -720,7 +763,7 @@
     $('btn-step-cancel').hidden = false;
     msg('step-msg', tr('msgEditStep', { n: name(i) }), true);
     renderTables();
-    $('step-from').value = String(st.from);
+    $('step-from').value = 'p' + st.from;
     stepFromTouched = true;
     showSection('step-section', 'step-val');
   }
@@ -749,12 +792,12 @@
   function updateStep() {
     if (editKind !== 'step' || editIdx < 0 || editIdx >= S.points.length) { endEdit(); return; }
     const pt = S.points[editIdx];
-    const fromId = +$('step-from').value;
+    const fromId = readFrom().fromId;
     const fi = idxOf(fromId);
     if (fi < 0) { msg('step-msg', tr('msgStepNoFrom')); return; }
     if (fromId === pt.id || descendants(pt.id).has(fromId)) { msg('step-msg', tr('errStepCycle')); return; }
     const r = readStepSI();
-    const type = $('step-type').value;
+    const type = stepType();
     const rh = seqRh(seqOfPoint(pt.id));
     let res;
     try {
@@ -771,17 +814,17 @@
   }
 
   /* ---------- controls: process step ---------- */
-  function buildStepKeys(keep) {
-    const type = $('step-type').value;
+  function buildStepKeys(keep, want) {
+    const type = stepType();
     const keys = STEP_KEYS[type];
-    const cur = keep && keys.includes($('step-key').value) ? $('step-key').value : keys[0];
+    const cur = want && keys.includes(want) ? want : keep && keys.includes($('step-key').value) ? $('step-key').value : keys[0];
     $('step-key').innerHTML = keys.map(k => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(tr(propDef(k).lk))}</option>`).join('');
     stepKeyRows();
     $('step-hint').textContent = tr(STEP_HINT[type]);
   }
   /** Unit, ADP row and max. φ row for the chosen target. */
   function stepKeyRows() {
-    const k = $('step-key').value, cool = $('step-type').value === 'cool';
+    const k = $('step-key').value, cool = stepType() === 'cool';
     $('step-unit').textContent = unitOf(k);
     $('step-adp-row').hidden = !cool || !isAdpKey(k);
     $('step-adp-unit').textContent = U.sym('temp');
@@ -821,33 +864,121 @@
   }
 
   function addStep() {
-    const fromId = +$('step-from').value;
+    const { q: contQ, fromId } = readFrom();
     const fi = idxOf(fromId);
     if (fi < 0) { msg('step-msg', tr('msgStepNoFrom')); return; }
     const r = readStepSI();
-    let q = seqById(S.activeSeq);
-    const rh = seqRh(q);   // a branch inherits the active sequence's max. φ
+    const type = stepType();
+    const rh = seqRh(contQ || seqById(S.activeSeq));   // a new sequence inherits the active sequence's max. φ
     let res;
     try {
       if (!isFinite(r.v)) throw Object.assign(new Error('numbers'), { code: 'errNumbers' });
-      res = P.processStep($('step-type').value, S.points[fi], r.k, r.v, pressure(), { rhMax: rh, adp: r.adp });
+      res = P.processStep(type, S.points[fi], r.k, r.v, pressure(), { rhMax: rh, adp: r.adp });
     } catch (e) { msg('step-msg', errText(e)); return; }
-    let note = '';
-    if (!q) q = newSeq([fromId], rh);
-    else if (!q.pts.length) q.pts.push(fromId);
-    else if (q.pts[q.pts.length - 1] !== fromId) {
-      // continuing from a point that is not the end of the active sequence → branch into a new sequence
+    let q = contQ, note = '';
+    if (!q) {
       q = newSeq([fromId], rh);
-      note = ' ' + tr('msgStepBranch', { p: name(fi) });
+      note = ' ' + tr('msgStepNewSeq', { s: seqName(q), p: name(fi) });
     }
     const pt = addPoint(res.t, res.W, '', false);
-    const type = $('step-type').value;
     pt.step = stepRecipe(fromId, type, r, rh);
     q.pts.push(pt.id);
     S.activeSeq = q.id;
     stepFromTouched = false;
     msg('step-msg', tr('msgStepAdded', { n: S.points.length }) + note, true);
     refresh();
+  }
+  /** Switching the process button: remember the target of the old process, show the one of the new process. */
+  function onStepTypeChange() {
+    const r = readStepSI();
+    if (editKind !== 'step' && isFinite(r.v)) stepMem[curType] = { k: r.k, v: r.v };
+    curType = stepType();
+    const m = stepMem[curType];
+    buildStepKeys(false, m.k);
+    if ($('step-key').value === m.k) writeStepSI({ k: m.k, v: m.v });
+    updatePreview();
+  }
+
+  /** Clicking a point in the chart: the next step starts there (the end of a sequence continues it, any other point starts a new one). */
+  function pickPoint(i) {
+    const pt = S.points[i];
+    if (!pt || pt.deco || editKind === 'point') return;
+    if (editKind === 'step') {
+      if (pt.id === S.points[editIdx].id) return;
+      $('step-from').value = 'p' + pt.id;
+      stepFromTouched = true;
+      updatePreview();
+      showSection('step-section', 'step-val');
+      return;
+    }
+    const ends = seqEnds().filter(q => q.pts[q.pts.length - 1] === pt.id);
+    const q = ends.find(x => x.id === S.activeSeq) || ends[0];
+    if (q) S.activeSeq = q.id;
+    stepFromTouched = true;
+    $('step-from').value = q ? 's' + q.id : 'p' + pt.id;   // refresh keeps a choice the user made
+    refresh();
+    msg('step-msg', q ? tr('msgPickEnd', { s: seqName(q), p: name(i) }) : tr('msgPickNew', { p: name(i) }), true);
+    showSection('step-section', 'step-val');
+  }
+
+  /* ---------- live preview of the two forms ---------- */
+  let previewForm = '';   // 'start' or 'step' while the focus is in that form: its result is drawn in the chart
+  const previewData = { start: null, step: null };
+  function stateLine(label, t, W) {
+    const s = P.state(t, W, pressure());
+    return `${esc(label)}: t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} · φ = <b>${fmt(s.RH * 100, 1)}</b> % · ` +
+      `x = <b>${fmt(U.to('hum', s.W), U.decimals('hum'))}</b> ${U.sym('hum')} · h = <b>${fmt(U.to('enth', s.h), U.decimals('enth'))}</b> ${U.sym('enth')}`;
+  }
+  /** Show what the forms would add: as text under each form, and in the chart for the form in use. */
+  function updatePreview() {
+    const sp = $('start-preview');
+    previewData.start = null;
+    try {
+      const r = solveFromForm();
+      previewData.start = { t: r.t, W: r.W };
+      sp.innerHTML = stateLine(tr('prevStart'), r.t, r.W);
+      sp.classList.remove('err');
+    } catch (e) { sp.textContent = errText(e); sp.classList.add('err'); }
+
+    const pp = $('step-preview');
+    previewData.step = null;
+    const { q, fromId } = readFrom();
+    const fi = idxOf(fromId);
+    pp.classList.remove('err');
+    if (fi < 0) pp.textContent = '';
+    else {
+      const r = readStepSI(), type = stepType();
+      const rh = editKind === 'step' && S.points[editIdx] ? seqRh(seqOfPoint(S.points[editIdx].id)) : seqRh(q || seqById(S.activeSeq));
+      try {
+        if (!isFinite(r.v)) throw Object.assign(new Error('numbers'), { code: 'errNumbers' });
+        const res = P.processStep(type, S.points[fi], r.k, r.v, pressure(), { rhMax: rh, adp: r.adp });
+        previewData.step = { a: S.points[fi], b: { t: res.t, W: res.W }, rhLim: type === 'cool' && !isAdpKey(r.k) ? rh : 1, color: q ? seqColor(q) : '' };
+        pp.innerHTML = stateLine(tr('prevStep'), res.t, res.W);
+      } catch (e) { pp.textContent = errText(e); pp.classList.add('err'); }
+    }
+    previewShow();
+  }
+  /** Dashed preview in the chart: the process line and the new point, or the new start point. */
+  function previewShow() {
+    const svg = $('chart');
+    const old = svg.querySelector('#preview-layer');
+    if (old) old.remove();
+    const d = previewForm && previewData[previewForm];
+    if (!d || !mapping) return;
+    const col = (previewForm === 'step' && d.color) || '#0b5cad';
+    let html = '';
+    if (previewForm === 'step') {
+      const xy = P.processPath(d.a, d.b, pressure(), d.rhLim).map(q => mapping.xy(q.t, q.W));
+      html += `<path d="M${xy.map(q => q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('L')}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="6 4"/>`;
+    }
+    const tgt = previewForm === 'step' ? d.b : d;
+    const [x, y] = mapping.xy(tgt.t, tgt.W);
+    html += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8" fill="#fff" fill-opacity=".75" stroke="${col}" stroke-width="2" stroke-dasharray="3 2"/>`;
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.id = 'preview-layer';
+    g.setAttribute('pointer-events', 'none');
+    g.innerHTML = html;
+    svg.insertBefore(g, svg.querySelector('#kb-cursor'));
   }
 
   /* ---------- controls: pressure, range, lines ---------- */
@@ -885,6 +1016,9 @@
     $('opt-connect').checked = S.connect;
     $('opt-click').checked = S.clickAdd;
     $('num-fmt').value = S.numFmt;
+    $('sum-range').textContent = `${fmt(U.to('temp', S.range.tMin), 0)} … ${fmt(U.to('temp', S.range.tMax), 0)} ${U.sym('temp')}`;
+    const preset = Object.keys(PRESETS).find(n => Object.keys(PRESETS[n]).every(k => S.units[k] === PRESETS[n][k]));
+    $('sum-units').textContent = `${tr(preset ? 'sum' + preset : 'sumMixed')}, ${S.numFmt === 'de-DE' ? '1.234,56' : '1,234.56'}`;
     // the unit preset that matches the current units is shown as pressed (none when units are mixed)
     document.querySelectorAll('[data-preset]').forEach(b => {
       const pr = PRESETS[b.dataset.preset];
@@ -895,6 +1029,7 @@
   }
   function updatePressureInfo() {
     const p = pressure();
+    $('sum-p').textContent = `${fmt(U.to('press', p), U.decimals('press'))} ${U.sym('press')}`;
     $('p-info').textContent = S.pMode === 'alt'
       ? `p = ${fmt(U.to('press', p), U.decimals('press'))} ${U.sym('press')}`
       : tr('altInfo', { z: `${fmt(U.to('len', P.altitudeFromPressure(p)), 0)} ${U.sym('len')}` });
@@ -968,19 +1103,22 @@
 
   let drag = null; // {idx, moved}
   let suppressClick = false;
+  let pickedAt = -1e9;   // time of the last point picked by a click (its click event is then ignored)
 
   function setupChartEvents() {
     const svg = $('chart');
     svg.addEventListener('pointerdown', e => {
       const c = e.target.closest && e.target.closest('circle.pt, circle.pt-hit');
       if (!c) return;
-      drag = { idx: +c.dataset.idx, moved: false, hadStep: !!S.points[+c.dataset.idx].step };
+      drag = { idx: +c.dataset.idx, moved: false, hadStep: !!S.points[+c.dataset.idx].step, x: e.clientX, y: e.clientY };
       svg.setPointerCapture(e.pointerId);
       e.preventDefault();
     });
     svg.addEventListener('pointermove', e => {
       const d = dataAt(e);
       if (drag) {
+        // a click with a small jitter is a click (it picks the point), not a drag
+        if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
         if (d) {
           const W = Math.max(0, Math.min(d.W, P.wsat(d.t, pressure())));
           const pt = S.points[drag.idx];
@@ -996,8 +1134,16 @@
       }
       showTooltip(e, d);
     });
-    const endDrag = () => {
+    const endDrag = e => {
       if (!drag) return;
+      if (!drag.moved && e.type === 'pointerup') {
+        // pointer capture sends the click to the chart, not to the point: pick the point here
+        pickedAt = performance.now();
+        const idx = drag.idx;
+        drag = null;
+        pickPoint(idx);
+        return;
+      }
       if (drag.moved) {
         suppressClick = true;
         // tell the user what happened: a step point that is dragged keeps its place, not its recipe
@@ -1012,7 +1158,10 @@
     svg.addEventListener('pointerleave', () => { if (!drag) $('tooltip').hidden = true; });
     svg.addEventListener('click', e => {
       if (suppressClick) { suppressClick = false; return; }
-      if (!S.clickAdd || (e.target.closest && e.target.closest('circle.pt, circle.pt-hit'))) return;
+      if (performance.now() - pickedAt < 600) return;
+      const c = e.target.closest && e.target.closest('circle.pt, circle.pt-hit');
+      if (c) { pickPoint(+c.dataset.idx); return; }
+      if (!S.clickAdd) return;
       addStartAt(dataAt(e));
     });
     setupKeyboardCursor();
@@ -1095,6 +1244,7 @@
   }
   function svgString() {
     const svg = $('chart').cloneNode(true);
+    svg.querySelectorAll('#preview-layer, #kb-cursor').forEach(n => n.remove());
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     svg.setAttribute('width', Chart.VW);
     svg.setAttribute('height', Chart.VH);
@@ -1230,7 +1380,7 @@
       const sec = e.target.closest('section');
       const m = sec && sec.querySelector('.msg');
       if (m && m.textContent) m.textContent = '';
-      if (e.target.getAttribute('aria-invalid')) { e.target.removeAttribute('aria-invalid'); e.target.removeAttribute('aria-describedby'); }
+      if (e.target.getAttribute('aria-invalid')) { e.target.removeAttribute('aria-invalid'); describedBy(e.target, ''); }
     });
     let eggBuf = '';
     document.addEventListener('keydown', e => {
@@ -1249,16 +1399,15 @@
       syncControls();
       refresh();
     }));
-    $('tab-psy').parentElement.addEventListener('keydown', e => {
+    $('tab-hx').parentElement.addEventListener('keydown', e => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
       const next = S.chart === 'psy' ? 'hx' : 'psy';
-      const target = e.key === 'Home' ? 'psy' : e.key === 'End' ? 'hx' : next;
+      const target = e.key === 'Home' ? 'hx' : e.key === 'End' ? 'psy' : next;   // tab order: h–x, then t–x
       $('tab-' + target).click();
       $('tab-' + target).focus();
     });
 
-    $('seq-active').addEventListener('change', () => { S.activeSeq = +$('seq-active').value; stepFromTouched = false; refresh(); });
 
     $('in-a-key').addEventListener('change', updateFormUnits);
     $('in-b-key').addEventListener('change', updateFormUnits);
@@ -1290,14 +1439,28 @@
     }
 
     // process step
-    $('step-type').addEventListener('change', () => { const r = readStepSI(); buildStepKeys(true); if ($('step-key').value === r.k) writeStepSI(r); });
+    document.querySelectorAll('input[name="step-type"]').forEach(el => el.addEventListener('change', onStepTypeChange));
+    // live preview: recompute while typing; draw it in the chart while the form has the focus
+    for (const [sec, form] of [['start-section', 'start'], ['step-section', 'step']]) {
+      $(sec).addEventListener('input', updatePreview);
+      $(sec).addEventListener('change', updatePreview);
+      $(sec).addEventListener('focusin', () => { if (previewForm !== form) { previewForm = form; previewShow(); } });
+      $(sec).addEventListener('focusout', () => setTimeout(() => {
+        if (previewForm === form && !$(sec).contains(document.activeElement)) { previewForm = ''; previewShow(); }
+      }, 0));
+    }
     $('step-key').addEventListener('change', () => {
       // a bypass factor is a fraction: start from a typical 0,10 instead of a temperature
       if ($('step-key').value === 'adpBf' && !(parseNum($('step-val').value) >= 0 && parseNum($('step-val').value) < 1)) $('step-val').value = fmtInput(0.1, 2);
       stepKeyRows();
     });
     $('step-adp').addEventListener('keydown', e => { if (e.key === 'Enter') (editKind === 'step' ? updateStep : addStep)(); });
-    $('step-from').addEventListener('change', () => { stepFromTouched = true; });
+    $('step-from').addEventListener('change', () => {
+      stepFromTouched = true;
+      const v = $('step-from').value;
+      // continuing a sequence makes it the active one (its block is highlighted, its max. φ is shown)
+      if (v[0] === 's' && editKind !== 'step') { S.activeSeq = +v.slice(1); refresh(); }
+    });
     $('btn-step').addEventListener('click', addStep);
     $('btn-step-update').addEventListener('click', updateStep);
     $('btn-step-cancel').addEventListener('click', () => { msg('step-msg', ''); stepFromTouched = false; endEdit(); });
@@ -1475,11 +1638,26 @@
     });
   }
 
+  /** Side sections that fold away: closed by default, their open state is remembered in this browser. */
+  const FOLD_KEY = 'psychro-ui-open';
+  function setupFolds() {
+    let open = {};
+    try { open = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch (e) { /* storage unavailable */ }
+    document.querySelectorAll('details[data-fold]').forEach(d => {
+      d.open = !!open[d.dataset.fold];
+      d.addEventListener('toggle', () => {
+        open[d.dataset.fold] = d.open;
+        try { localStorage.setItem(FOLD_KEY, JSON.stringify(open)); } catch (e) { /* storage unavailable */ }
+      });
+    });
+  }
+
   /* ---------- init ---------- */
   S.seqs.forEach(q => { q.flow.kind = U.def('flow').kind; });
   // older saves: one max. φ per cooling step → make each sequence's cooling steps use the sequence's value
   if (S.seqs.map(syncSeqRh).some(Boolean)) recalcAll(true);
   buildPropSelects(false);
+  setupFolds();
   wire();
   setupChartEvents();
   applyLanguage();
