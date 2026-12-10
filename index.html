@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Psychrometric chart &amp; h-x diagram</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#chart-panel" data-i18n="skipToChart">Skip to chart</a>
+  <header>
+    <h1 data-i18n="appTitle">Psychrometric chart</h1>
+    <div class="tabs" role="tablist" data-i18n-aria="tabsLabel" aria-label="Chart type">
+      <button role="tab" id="tab-psy" data-chart="psy" class="active" aria-controls="chart-panel" aria-selected="true" data-i18n="tabPsy">Psychrometric chart (t–x)</button>
+      <button role="tab" id="tab-hx" data-chart="hx" aria-controls="chart-panel" aria-selected="false" tabindex="-1" data-i18n="tabHx">Mollier h–x diagram</button>
+    </div>
+    <span class="spacer"></span>
+    <div class="project">
+      <input id="project-name" data-i18n-aria="projectName" type="text" maxlength="200" placeholder="Project name" data-i18n-ph="projectName" data-i18n-title="projectName">
+      <button id="btn-proj-export" data-i18n="exportProject" data-i18n-title="exportProjectTitle">Export project</button>
+      <button id="btn-proj-import" data-i18n="importProject" data-i18n-title="importProjectTitle">Import project</button>
+      <input id="proj-file" type="file" accept=".json,application/json" hidden>
+      <span class="msg" id="proj-msg"></span>
+    </div>
+    <label class="lang"><span data-i18n="language">Language</span>
+      <select id="lang">
+        <option value="en">English</option>
+        <option value="sl">Slovenščina</option>
+      </select>
+    </label>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <section id="start-section">
+        <h2 data-i18n="startTitle">Start point (new sequence)</h2>
+        <div class="field">
+          <label for="pt-name" data-i18n="name">Name</label>
+          <input id="pt-name" type="text" placeholder="auto" data-i18n-ph="auto">
+        </div>
+        <div class="pair">
+          <select id="in-a-key" data-i18n-aria="aProp1"></select>
+          <input id="in-a-val" data-i18n-aria="aVal1" type="text" inputmode="decimal" value="25">
+          <span class="unit" id="in-a-unit"></span>
+        </div>
+        <div class="pair">
+          <select id="in-b-key" data-i18n-aria="aProp2"></select>
+          <input id="in-b-val" data-i18n-aria="aVal2" type="text" inputmode="decimal" value="50">
+          <span class="unit" id="in-b-unit"></span>
+        </div>
+        <div class="row">
+          <button id="btn-add" class="primary" data-i18n="startAdd">Add start point</button>
+          <button id="btn-update" hidden data-i18n="updatePoint">Update point</button>
+          <button id="btn-cancel-edit" hidden data-i18n="cancel">Cancel</button>
+        </div>
+        <p class="msg" id="add-msg"></p>
+        <p class="hint" data-i18n="tipAdd">Tip: click in the chart to add a point, drag points to move them.</p>
+      </section>
+
+      <section id="step-section">
+        <h2 data-i18n="stepTitle">Process step</h2>
+        <div class="field">
+          <label for="seq-active" data-i18n="seqLabel">Sequence</label>
+          <select id="seq-active"></select>
+        </div>
+        <div class="field">
+          <label for="step-from" data-i18n="stepFrom">From point</label>
+          <select id="step-from"></select>
+        </div>
+        <div class="field">
+          <label for="step-type" data-i18n="stepType">Process</label>
+          <select id="step-type">
+            <option value="cool" data-i18n="ptCool">Cooling</option>
+            <option value="heat" data-i18n="ptHeat">Heating</option>
+            <option value="steam" data-i18n="ptSteam">Steam humidification</option>
+            <option value="adiabatic" data-i18n="ptAdiabatic">Adiabatic humidification</option>
+          </select>
+        </div>
+        <div class="pair">
+          <select id="step-key" data-i18n-aria="aStepKey"></select>
+          <input id="step-val" data-i18n-aria="aStepVal" type="text" inputmode="decimal" value="14">
+          <span class="unit" id="step-unit"></span>
+        </div>
+        <div class="pair" id="step-adp-row" hidden>
+          <label for="step-adp" data-i18n="stepAdp" data-i18n-title="adpTitle">ADP</label>
+          <input id="step-adp" data-i18n-aria="aStepAdp" type="text" inputmode="decimal" value="10">
+          <span class="unit" id="step-adp-unit"></span>
+        </div>
+        <div class="field" id="step-rhmax-row">
+          <label for="step-rhmax" data-i18n="stepRhMax">Max. φ at coil outlet</label>
+          <select id="step-rhmax"></select>
+        </div>
+        <div class="row">
+          <button id="btn-step" class="primary" data-i18n="stepAdd">Add step</button>
+          <button id="btn-step-update" class="primary" hidden data-i18n="stepUpdate">Update step</button>
+          <button id="btn-step-cancel" hidden data-i18n="cancel">Cancel</button>
+        </div>
+        <p class="msg" id="step-msg"></p>
+        <details class="hint-box"><summary data-i18n="hintSummary">How this process works</summary><p class="hint" id="step-hint"></p></details>
+      </section>
+
+      <section>
+        <h2 data-i18n="mixTitle">Mix two air streams</h2>
+        <div class="mix mix-head"><span data-i18n="mixColPoint">Air stream (point)</span><span data-i18n="mixColFlow">Mass flow</span></div>
+        <div class="mix">
+          <select id="mix-a" data-i18n-aria="aMixA"></select>
+          <input id="mix-ma" data-i18n-aria="aMixMa" type="text" inputmode="decimal" value="1" data-i18n-title="mixMaTitle">
+          <select id="mix-b" data-i18n-aria="aMixB"></select>
+          <input id="mix-mb" data-i18n-aria="aMixMb" type="text" inputmode="decimal" value="1" data-i18n-title="mixMbTitle">
+        </div>
+        <button id="btn-mix" data-i18n="mixAdd">Add mixture point</button>
+        <p class="hint" data-i18n="mixHint"></p>
+        <p class="msg" id="mix-msg"></p>
+      </section>
+
+      <section>
+        <h2 data-i18n="pressureTitle">Air pressure</h2>
+        <div class="field">
+          <label for="p-mode" data-i18n="setBy">Set by</label>
+          <select id="p-mode">
+            <option value="alt" data-i18n="byAlt">Altitude (standard atmosphere)</option>
+            <option value="p" data-i18n="byP">Barometric pressure</option>
+          </select>
+        </div>
+        <div class="pair">
+          <label id="p-label" for="p-val"></label>
+          <input id="p-val" type="text" inputmode="decimal">
+          <span class="unit" id="p-unit"></span>
+        </div>
+        <p class="hint" id="p-info"></p>
+        <p class="msg" id="p-msg"></p>
+      </section>
+
+      <section>
+        <h2 data-i18n="rangeTitle">Chart range</h2>
+        <div class="pair"><label for="r-tmin">t min</label><input id="r-tmin" type="text" inputmode="decimal"><span class="unit u-temp"></span></div>
+        <div class="pair"><label for="r-tmax">t max</label><input id="r-tmax" type="text" inputmode="decimal"><span class="unit u-temp"></span></div>
+        <div class="pair"><label for="r-wmax">x max</label><input id="r-wmax" type="text" inputmode="decimal"><span class="unit u-hum"></span></div>
+        <p class="msg" id="range-msg"></p>
+        <h3 data-i18n="lines">Lines</h3>
+        <div class="checks">
+          <label><input type="checkbox" data-line="rh"> <span data-i18n="lnRh"></span></label>
+          <label><input type="checkbox" data-line="enth"> <span data-i18n="lnEnth"></span></label>
+          <label><input type="checkbox" data-line="wb"> <span data-i18n="lnWb"></span></label>
+          <label><input type="checkbox" data-line="vol"> <span id="vol-label"></span></label>
+          <label class="hx-only"><input type="checkbox" data-line="fog"> <span data-i18n="lnFog"></span></label>
+          <label class="hx-only"><input type="checkbox" data-line="scale"> <span data-i18n="lnScale"></span></label>
+          <label class="hx-only"><input type="checkbox" data-line="dir"> <span data-i18n="lnDir"></span></label>
+        </div>
+        <h3 data-i18n="comfortTitle">Comfort zones</h3>
+        <div class="checks">
+          <label data-i18n-title="lnAshTitle"><input type="checkbox" data-line="cAsh"> <span data-i18n="lnAsh"></span></label>
+          <label data-i18n-title="lnDinTitle"><input type="checkbox" data-line="cDin"> <span data-i18n="lnDin"></span></label>
+          <label data-i18n-title="lnEnTitle"><input type="checkbox" data-line="cEn"> <span data-i18n="lnEn"></span>
+            <select id="en-cat" class="small-select" data-i18n-aria="aEnCat"><option value="I">I</option><option value="II">II</option><option value="III">III</option></select></label>
+        </div>
+        <p class="hint" data-i18n="comfortHint"></p>
+      </section>
+
+      <section>
+        <h2 data-i18n="unitsTitle">Units</h2>
+        <div class="row">
+          <button data-preset="SI" data-i18n="presetSI">SI (metric)</button>
+          <button data-preset="IP" data-i18n="presetIP">IP (imperial)</button>
+        </div>
+        <div id="unit-selects"></div>
+        <div class="field">
+          <label for="num-fmt" data-i18n="numFormat">Number format</label>
+          <select id="num-fmt">
+            <option value="de-DE">1.234,56</option>
+            <option value="en-US">1,234.56</option>
+          </select>
+        </div>
+      </section>
+    </aside>
+
+    <main>
+      <div class="chart-wrap" id="chart-panel" role="tabpanel" tabindex="0" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight">
+        <svg id="chart" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Psychrometric chart" aria-describedby="chart-desc"></svg>
+        <p id="chart-desc" class="sr-only" data-i18n="chartDesc"></p>
+        <div id="tooltip" hidden></div>
+        <p class="msg" id="chart-msg"></p>
+      </div>
+
+      <div class="toolbar">
+        <div class="tb-group">
+          <button id="btn-undo" disabled aria-keyshortcuts="Control+Z" data-i18n="undo" data-i18n-title="undoTitle">Undo</button>
+          <button id="btn-redo" disabled aria-keyshortcuts="Control+Y" data-i18n="redo" data-i18n-title="redoTitle">Redo</button>
+        </div>
+        <div class="tb-group">
+          <label><input type="checkbox" id="opt-connect"> <span data-i18n="connect"></span></label>
+          <label><input type="checkbox" id="opt-click"> <span data-i18n="clickAdd"></span></label>
+        </div>
+        <span class="spacer"></span>
+        <div class="tb-group">
+          <button id="btn-svg" data-i18n="exportSvg">Export SVG</button>
+          <button id="btn-png" data-i18n="exportPng">Export PNG</button>
+          <button id="btn-csv" data-i18n="exportCsv">Export CSV</button>
+          <span class="print-grp">
+            <select id="print-what" data-i18n-title="printWhatTitle" data-i18n-aria="aPrintWhat">
+              <option value="current" data-i18n="printCurrent">current chart</option>
+              <option value="both" data-i18n="printBoth">both charts</option>
+            </select>
+            <button id="btn-print" data-i18n="printPdf" data-i18n-title="printPdfTitle">Print / PDF</button>
+          </span>
+        </div>
+        <div class="tb-group tb-danger">
+          <button id="btn-clear" class="danger" data-i18n="clearAll">Delete all points</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="pts-table">
+          <caption class="sr-only" data-i18n="tblPoints">Points</caption>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+        <p class="hint" id="no-points" data-i18n="noPoints"></p>
+        <p class="hint" data-i18n="savedLocal"></p>
+      </div>
+
+      <div id="seq-wrap"></div>
+    </main>
+  </div>
+
+  <div id="sr-status" class="sr-only" role="status" aria-live="polite"></div>
+  <div id="sr-alert" class="sr-only" role="alert"></div>
+  <div id="print-view"></div>
+
+  <script src="js/i18n.js"></script>
+  <script src="js/psychro.js"></script>
+  <script src="js/comfort.js"></script>
+  <script src="js/units.js"></script>
+  <script src="js/chart.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
