@@ -13,7 +13,10 @@
   const BOX = { x0: M.l, y0: M.t, x1: M.l + PW, y1: M.t + PH };
 
   // point colours: every one ≥ 4,5:1 on white, because point labels are drawn in them
-  const POINT_COLORS = ['#d62728', '#1f77b4', '#23802a', '#7d55b0', '#b35300', '#007c87', '#8c564b', '#b8418f', '#6b6b6b', '#737300'];
+  // order: blue, orange, purple, teal, magenta, grey, brown, green, olive, red – red and green far apart
+  const POINT_COLORS = ['#0b62a4', '#b35300', '#7d55b0', '#007c87', '#b8418f', '#6b6b6b', '#8c564b', '#23802a', '#737300', '#d62728'];
+  /** Line style of each process sequence, so that sequences differ by more than colour. */
+  const SEQ_DASH = ['', '2 3', '10 3 2 3', '14 4', '2 3 2 8', '6 2', '1 2', '18 3 4 3'];
 
   const STYLE = `
     .bg{fill:#fff}
@@ -29,26 +32,30 @@
     .fog{stroke:#7a8a99;stroke-width:.7;fill:none}
     .fogfill{fill:#eef2f6}
     text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#222}
-    .tick{font-size:12px}
-    .axis-title{font-size:13px;font-weight:600}
-    .title{font-size:13px;fill:#444}
-    .lbl{font-size:11px;paint-order:stroke;stroke:#fbfdff;stroke-width:3px;stroke-linejoin:round}
+    .tick{font-size:13px}
+    .axis-title{font-size:14px;font-weight:600}
+    .title{font-size:14px;fill:#444}
+    .lbl{font-size:12px;paint-order:stroke;stroke:#fbfdff;stroke-width:3px;stroke-linejoin:round}
     .lbl-rh{fill:#2a5fa5}.lbl-enth{fill:#8f4c12}.lbl-wb{fill:#1f6b40}.lbl-vol{fill:#6d2c8f}.lbl-sat{fill:#0b3d91}
     .legend-bg{fill:#fff;fill-opacity:.9;stroke:#c9d1db}
-    .legend{font-size:12px}
-    .proc{stroke-width:1.8;fill:none}
+    .legend{font-size:13px}
+    .proc{stroke-width:2;fill:none}
     .zone{fill-opacity:.14;stroke-width:1.6;stroke-opacity:.9}
     .stone{fill:#b3aa98;fill-opacity:.9;stroke:#5d5448;stroke-width:2;stroke-linejoin:round}
     .adp-line{stroke-width:1.2;stroke-dasharray:5 4;fill:none}
+    .mix-line{stroke-width:1.6;stroke-dasharray:4 3;fill:none}
     .adp-pt{fill:#fff;stroke-width:1.5}
-    .adp-lbl{font-size:11px;font-weight:600}
+    .adp-lbl{font-size:12px;font-weight:600}
     .scale-tick{stroke:#333;stroke-width:1;fill:none}
-    .lbl-scale{fill:#333;font-size:11px}
+    .lbl-scale{fill:#333;font-size:12px}
     .pole{fill:#fff;stroke:#333;stroke-width:1.2}
-    .dir{stroke-width:1.3;stroke-dasharray:6 4;fill:none;opacity:.85}
+    .dir{stroke-width:1.5;stroke-dasharray:6 4;fill:none;opacity:.9}
+    .dir-lbl{font-size:12px;font-weight:600}
     .pt{stroke:#fff;stroke-width:2;cursor:grab}
     .pt-hit{fill:transparent;stroke:none;cursor:grab;pointer-events:all}
-    .pt-lbl{font-size:13px;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3.5px;stroke-linejoin:round;pointer-events:none}
+    .out-note{fill:#b3261e;font-weight:600}
+    .foot{font-size:11px;fill:#666}
+    .pt-lbl{font-size:14px;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3.5px;stroke-linejoin:round;pointer-events:none}
   `;
 
   /* ---------- helpers ---------- */
@@ -115,8 +122,37 @@
     return null;
   }
 
-  function label(cls, x, y, ang, text, anchor = 'middle', dy = -3) {
-    return `<text class="lbl ${cls}" text-anchor="${anchor}" transform="translate(${r1(x)} ${r1(y)}) rotate(${r1(ang)})" dy="${dy}">${esc(text)}</text>`;
+  /* ---------- label boxes (collision checks in view units) ---------- */
+  /** Estimated width of a text in px. */
+  const textW = (txt, fs, bold) => String(txt).length * fs * (bold ? 0.62 : 0.56) + 2;
+  /** Axis-aligned box of a (rotated) text: baseline at offset dy, size fs, anchor start/middle/end. */
+  function textBox(x, y, ang, txt, fs, anchor, dy = 0, bold = false) {
+    const w = textW(txt, fs, bold), a = ang * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+    const u0 = anchor === 'end' ? -w : anchor === 'middle' ? -w / 2 : 0;
+    const cs = [[u0, dy - fs * 0.8], [u0 + w, dy - fs * 0.8], [u0, dy + fs * 0.25], [u0 + w, dy + fs * 0.25]]
+      .map(([u, v]) => [x + u * c - v * sn, y + u * sn + v * c]);
+    const xs = cs.map(q => q[0]), ys = cs.map(q => q[1]);
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  }
+  const overlap = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const inRect = (q, b) => q[0] >= b.x0 && q[0] <= b.x1 && q[1] >= b.y0 && q[1] <= b.y1;
+  /** Does the segment p–q touch box b? */
+  function segBox(p, q, b) {
+    if (inRect(p, b) || inRect(q, b)) return true;
+    const cr = (a, c, d) => (c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]);
+    const cut = (a, c, d, e) => cr(a, c, d) * cr(a, c, e) < 0 && cr(d, e, a) * cr(d, e, c) < 0;
+    const C = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
+    for (let i = 0; i < 4; i++) if (cut(p, q, C[i], C[(i + 1) % 4])) return true;
+    return false;
+  }
+  const polyHits = (pts, b) => pts.some((q, i) => i > 0 && segBox(pts[i - 1], q, b));
+
+  /** A line label: {svg, box, prio}. Lower prio wins when labels collide. */
+  function label(cls, x, y, ang, text, anchor = 'middle', dy = -3, prio = 5) {
+    return {
+      svg: `<text class="lbl ${cls}" text-anchor="${anchor}" transform="translate(${r1(x)} ${r1(y)}) rotate(${r1(ang)})" dy="${dy}">${esc(text)}</text>`,
+      box: textBox(x, y, ang, text, 12, anchor, dy), prio,
+    };
   }
 
   /** Saturation temperature for a given enthalpy (where the h line meets the saturation curve). */
@@ -196,6 +232,11 @@
       </defs>`);
 
     const clipped = [], labels = [], axes = [];
+    const fixed = [];   // boxes of texts that always stay (axis ticks, edge scale): line labels give way to them
+    const tickTxt = (x, y, txt, anchor) => {
+      fixed.push(textBox(x, y, 0, txt, 13, anchor));
+      return `<text class="tick" x="${r1(x)}" y="${r1(y)}" text-anchor="${anchor}">${txt}</text>`;
+    };
 
     // Saturation curve samples (needed by several families)
     const satPts = [];
@@ -228,12 +269,12 @@
       if (type === 'psy') {
         const [x] = m.xy(t, 0);
         axes.push(`<line x1="${r1(x)}" y1="${BOX.y1}" x2="${r1(x)}" y2="${BOX.y1 + 5}" stroke="#333"/>`);
-        axes.push(`<text class="tick" x="${r1(x)}" y="${BOX.y1 + 19}" text-anchor="middle">${fmt(td, 0)}</text>`);
+        axes.push(tickTxt(x, BOX.y1 + 19, fmt(td, 0), 'middle'));
       } else {
         const [, y] = m.xy(t, 0);
         if (y >= BOX.y0 - 1 && y <= BOX.y1 + 1) {
           axes.push(`<line x1="${BOX.x0 - 5}" y1="${r1(y)}" x2="${BOX.x0}" y2="${r1(y)}" stroke="#333"/>`);
-          axes.push(`<text class="tick" x="${BOX.x0 - 8}" y="${r1(y) + 4}" text-anchor="end">${fmt(td, 0)}</text>`);
+          axes.push(tickTxt(BOX.x0 - 8, y + 4, fmt(td, 0), 'end'));
         }
       }
     }
@@ -251,14 +292,14 @@
         if (major) {
           const [, y] = m.xy(tMax, W);
           axes.push(`<line x1="${BOX.x1}" y1="${r1(y)}" x2="${BOX.x1 + 5}" y2="${r1(y)}" stroke="#333"/>`);
-          axes.push(`<text class="tick" x="${BOX.x1 + 8}" y="${r1(y) + 4}">${fmt(wd, U.decimals('hum') > 2 ? 3 : (wStep < 1 ? 1 : 0))}</text>`);
+          axes.push(tickTxt(BOX.x1 + 8, y + 4, fmt(wd, U.decimals('hum') > 2 ? 3 : (wStep < 1 ? 1 : 0)), 'start'));
         }
       } else {
         const x = M.l + W / Wmax * PW;
         clipped.push(`<path class="${major ? 'grid-major' : 'grid-minor'}" d="M${r1(x)} ${BOX.y0}L${r1(x)} ${BOX.y1}"/>`);
         if (major) {
           axes.push(`<line x1="${r1(x)}" y1="${BOX.y1}" x2="${r1(x)}" y2="${BOX.y1 + 5}" stroke="#333"/>`);
-          axes.push(`<text class="tick" x="${r1(x)}" y="${BOX.y1 + 19}" text-anchor="middle">${fmt(wd, U.decimals('hum') > 2 ? 3 : (wStep < 1 ? 1 : 0))}</text>`);
+          axes.push(tickTxt(x, BOX.y1 + 19, fmt(wd, U.decimals('hum') > 2 ? 3 : (wStep < 1 ? 1 : 0)), 'middle'));
         }
       }
     }
@@ -298,12 +339,17 @@
             const atSat = vis[vis.length - 1] === pts[pts.length - 1];
             // Outside the saturation curve: short extension line, label beyond it (clear of t_sat labels)
             const ext = atSat ? 22 : 4;
+            let extLine = '';
             if (atSat) {
               const ex = e[0] + Math.cos(ang0) * (ext - 3), ey = e[1] + Math.sin(ang0) * (ext - 3);
-              if (inBox([ex, ey])) labels.push(`<path class="enth" d="M${r1(e[0])} ${r1(e[1])}L${r1(ex)} ${r1(ey)}"/>`);
+              if (inBox([ex, ey])) extLine = `<path class="enth" d="M${r1(e[0])} ${r1(e[1])}L${r1(ex)} ${r1(ey)}"/>`;
             }
             const x = e[0] + Math.cos(ang0) * ext, y = e[1] + Math.sin(ang0) * ext;
-            if (inBox([x, y], 2)) labels.push(label('lbl-enth', x, y, ang, fmt(hd, hDec), 'end', 3.5));
+            if (inBox([x, y], 2)) {
+              const L = label('lbl-enth', x, y, ang, fmt(hd, hDec), 'end', 3.5, 3);
+              L.svg = extLine + L.svg;
+              labels.push(L);
+            }
           }
         } else {
           const pts = [m.xyWH(0, h), m.xyWH(Wmax, h)];
@@ -316,7 +362,7 @@
             const a = m.xyWH(W0, h), b = m.xyWH(W0 + Wmax * 0.01, h);
             const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
             const x = a[0] + Math.cos(ang) * 6, y = a[1] + Math.sin(ang) * 6;
-            labels.push(label('lbl-enth', x, y, ang * 180 / Math.PI, fmt(hd, hDec), 'start', -2.5));
+            labels.push(label('lbl-enth', x, y, ang * 180 / Math.PI, fmt(hd, hDec), 'start', -2.5, 3));
           }
         }
       }
@@ -331,6 +377,11 @@
         const pts = [];
         for (let i = 0; i <= 10; i++) { const W = Ws * (1 - i / 10); pts.push(m.xy(P.tOnWetBulbLine(twb, W, p), W)); }
         clipped.push(`<path class="wb" d="${pathOf(pts)}"/>`);
+        const vis = visibleRun(pts);
+        if (vis.length > 1) {
+          const a = along(vis, type === 'psy' ? 0.45 : 0.25);
+          if (a) labels.push(label('lbl-wb', a.x, a.y, a.ang, fmt(td, 0), 'middle', -3, 6));
+        }
       }
     }
 
@@ -361,7 +412,7 @@
         const vis = visibleRun(pts);
         if (vis.length > 1) {
           const a = along(vis, isRho ? 0.3 : 0.04);
-          if (a) labels.push(label('lbl-vol', a.x, a.y, a.ang, fmt(vd, vDec), 'start', -3));
+          if (a) labels.push(label('lbl-vol', a.x, a.y, a.ang, fmt(vd, vDec), 'start', -3, 4));
         }
       }
     }
@@ -379,7 +430,7 @@
         const vis = visibleRun(pts);
         if (vis.length > 1) {
           const a = along(vis, type === 'psy' ? 0.88 : 0.82);
-          if (a) labels.push(label('lbl-rh', a.x, a.y, a.ang, fmt(rh * 100, 0) + ' %'));
+          if (a) labels.push(label('lbl-rh', a.x, a.y, a.ang, fmt(rh * 100, 0) + ' %', 'middle', -3, 2));
         }
       }
     }
@@ -396,7 +447,9 @@
         let nx = (b[1] - a[1]), ny = -(b[0] - a[0]);
         const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
         if (ny > 0) { nx = -nx; ny = -ny; }
-        labels.push(`<text class="lbl lbl-sat" text-anchor="end" x="${r1(a[0] + nx * 6)}" y="${r1(a[1] + ny * 6)}">${fmt(td, 0)}</text>`);
+        const sx = a[0] + nx * 6, sy = a[1] + ny * 6;
+        labels.push({ svg: `<text class="lbl lbl-sat" text-anchor="end" x="${r1(sx)}" y="${r1(sy)}">${fmt(td, 0)}</text>`,
+          box: textBox(sx, sy, 0, fmt(td, 0), 12, 'end'), prio: 1 });
       }
     }
 
@@ -410,10 +463,11 @@
     }
     out.push(`<rect class="frame" x="${M.l}" y="${M.t}" width="${PW}" height="${PH}"/>`);
     out.push(axes.join(''));
-    out.push(labels.join(''));
+    const labelsAt = out.push('') - 1;   // line labels: filled in at the end, after the points are placed
 
     /* --- edge scale Δh/Δx with pole (h–x only) --- */
     const scaleOut = [];
+    const dirRays = [];   // process direction rays: {e, d, q, items, names, line}; their labels are placed at the end
     if (type === 'hx' && lines.scale) {
       const t0 = Math.min(Math.max(0, tMin), tMax);
       const h0 = P.enthalpy(t0, 0);
@@ -452,8 +506,11 @@
         if (e.edge === 'r') { lx = e.x + 6; ly = e.y + 4; anchor = 'start'; }
         else if (e.edge === 't') { lx = e.x; ly = e.y - 5; }
         else { lx = e.x - d[0] * 18; ly = e.y - d[1] * 18 + 4; }
-        if (placed.some(q2 => Math.hypot(q2[0] - lx, q2[1] - ly) < (e.edge === 'r' ? 14 : 30))) continue;
-        placed.push([lx, ly]);
+        const sb = textBox(lx, ly, 0, fmt(qd, 0), 12, anchor);
+        const pad = { x0: sb.x0 - 4, x1: sb.x1 + 4, y0: sb.y0 - 1, y1: sb.y1 + 1 };
+        if (placed.some(q2 => overlap(q2, pad))) continue;
+        placed.push(sb);
+        fixed.push(sb);
         scaleOut.push(`<text class="lbl lbl-scale" x="${r1(lx)}" y="${r1(ly)}" text-anchor="${anchor}">${fmt(qd, 0)}</text>`);
       }
       scaleOut.push(`<circle class="pole" cx="${r1(pole[0])}" cy="${r1(pole[1])}" r="4.5"/>` +
@@ -461,22 +518,39 @@
       // process directions: rays from the pole parallel to each process
       const pts0 = opts.points || [];
       if (lines.dir && opts.connect) {
+        const ptName = i => pts0[i].name || String(i + 1);
+        const rays = new Map();   // key: where the ray meets the edge scale
         for (const sg of opts.segments || []) {
           const a = pts0[sg.a], b = pts0[sg.b];
           const dh = P.enthalpy(b.t, b.W) - P.enthalpy(a.t, a.W), dWp = b.W - a.W;
           if (Math.abs(dh) < 1e-9 && Math.abs(dWp) < 1e-12) continue;
-          const d = Math.abs(dWp) > 1e-12 ? dirOf(dh / dWp) : dirOf(Infinity, Math.sign(dh));
+          const q = Math.abs(dWp) > 1e-12 ? dh / dWp : (dh > 0 ? Infinity : -Infinity);
+          const d = isFinite(q) ? dirOf(q) : dirOf(Infinity, Math.sign(dh));
           const e = exitOf(d);
-          scaleOut.push(`<path class="dir" stroke="${sg.color}" d="M${r1(pole[0])} ${r1(pole[1])}L${r1(e.x)} ${r1(e.y)}"/>` +
-            `<circle cx="${r1(e.x)}" cy="${r1(e.y)}" r="3.5" fill="${sg.color}"/>`);
+          const key = r1(e.x) + ',' + r1(e.y);
+          if (!rays.has(key)) rays.set(key, { e, d, q, items: [] });
+          rays.get(key).items.push({ color: sg.color, name: `${ptName(sg.a)}→${ptName(sg.b)}` });
+        }
+        const qTxt = q => (isFinite(q) ? fmt(q * fE, 0) : (q > 0 ? '+∞' : '−∞')) + ' ' + U.sym('enth');
+        for (const ray of rays.values()) {
+          const { e, q, items } = ray;
+          ray.names = items.map(it => it.name).join(', ');
+          ray.line = [[pole[0], pole[1]], [e.x, e.y]];
+          for (const c of [...new Set(items.map(it => it.color))]) {
+            scaleOut.push(`<path class="dir" stroke="${c}" d="M${r1(pole[0])} ${r1(pole[1])}L${r1(e.x)} ${r1(e.y)}"><title>${esc(ray.names)}: Δh/Δx = ${qTxt(q)}</title></path>`);
+          }
+          scaleOut.push(`<circle cx="${r1(e.x)}" cy="${r1(e.y)}" r="3.5" fill="${items[0].color}"/>`);
+          dirRays.push(ray);
         }
       }
       scaleOut.push('</g>');
     }
     out.push(scaleOut.join(''));
+    const dirAt = out.push('') - 1;   // ray labels: placed at the end, clear of the points and the legend
 
     /* --- axis titles, title, legend --- */
     const tr = opts.tr || (k => k);
+    if (opts.footer) out.push(`<text class="foot" x="8" y="${VH - 6}">${esc(opts.footer)}</text>`);
     const tSym = U.sym('temp'), wSym = U.sym('hum');
     if (type === 'psy') {
       out.push(`<text class="axis-title" x="${M.l + PW / 2}" y="${VH - 14}" text-anchor="middle">${esc(tr('cDryBulb'))} [${tSym}]</text>`);
@@ -505,27 +579,57 @@
       return tr(z.label, prm);
     };
     for (const z of zones) leg.push(['zone', zoneTxt(z), z.color]);
-    const lw = Math.max(230, 50 + Math.max(...leg.map(e => e[1].length)) * 6.6), lh = 10 + leg.length * 17;
-    const lx = type === 'psy' ? M.l + 10 : BOX.x1 - lw - 10;
-    const ly = type === 'psy' ? M.t + 10 : BOX.y1 - lh - 10;
-    out.push(`<g><rect class="legend-bg" x="${lx}" y="${ly}" width="${lw}" height="${lh}" rx="4"/>`);
-    leg.forEach(([cls, txt, color], i) => {
-      const yy = ly + 14 + i * 17;
-      out.push((cls === 'zone'
-        ? `<rect class="zone" x="${lx + 8}" y="${yy - 10}" width="26" height="11" fill="${color}" stroke="${color}"/>`
-        : `<line class="${cls}" x1="${lx + 8}" y1="${yy - 4}" x2="${lx + 34}" y2="${yy - 4}"/>`) +
-        `<text class="legend" x="${lx + 42}" y="${yy}">${esc(txt)}</text>`);
-    });
-    out.push('</g>');
+    // what the user drew: one row per sequence (colour, line style, arrow), points, direction rays, ADP
+    const pts = opts.points || [];
+    // process lines: opts.segments = [{a, b, color, seq}] (point indices; one colour and line style per sequence)
+    const segs = opts.connect ? (opts.segments || []) : [];
+    const mixes = opts.mixes || [];   // [{a, b, m, color}]: streams a and b flow into mixture m (point indices)
+    const colors = [...new Set(segs.map(sg => sg.color).concat(mixes.map(mx => mx.color)))];
+    const dashOf = k => (Number.isInteger(k) ? SEQ_DASH[k % SEQ_DASH.length] : '');
+    for (const sq of opts.seqLegend || []) if (segs.some(sg => sg.seq === sq.seq)) leg.push(['seq', `${tr('cSeq')}: ${sq.name}`, sq.color, dashOf(sq.seq)]);
+    if (pts.some(pt => !pt.deco)) leg.push(['pt', tr('cPoint')]);
+    if (dirRays.length) leg.push(['dir', tr('cDirRay')]);
+    if (segs.some(sg => sg.adp)) leg.push(['adp', tr('cAdp')]);
+    if (mixes.length) leg.push(['mix', tr('cMix')]);
+    const lw = Math.max(230, 50 + Math.max(...leg.map(e => e[1].length)) * 7.1), lh = 10 + leg.length * 18;
+    const legendSvg = (lx, ly) => {
+      const o = [`<g class="legend-box"><rect class="legend-bg" x="${r1(lx)}" y="${r1(ly)}" width="${r1(lw)}" height="${lh}" rx="4"/>`];
+      leg.forEach(([cls, txt, color, dash], i) => {
+        const yy = ly + 15 + i * 18, x1 = lx + 8, x2 = lx + 34, ym = yy - 4;
+        let sym;
+        if (cls === 'zone') sym = `<rect class="zone" x="${r1(x1)}" y="${r1(yy - 10)}" width="26" height="11" fill="${color}" stroke="${color}"/>`;
+        else if (cls === 'seq') sym = `<path class="proc" stroke="${color}"${dash ? ` stroke-dasharray="${dash}"` : ''} marker-end="url(#${idp}arrow-${colors.indexOf(color)})" d="M${r1(x1)} ${r1(ym)}H${r1(x2)}"/>`;
+        else if (cls === 'pt') sym = `<circle cx="${r1(x1 + 13)}" cy="${r1(ym)}" r="5.5" fill="#555" stroke="#fff" stroke-width="2"/>`;
+        else if (cls === 'dir') sym = `<path class="dir" stroke="#555" d="M${r1(x1)} ${r1(ym)}H${r1(x2)}"/>`;
+        else if (cls === 'mix') sym = `<path class="mix-line" stroke="#555" d="M${r1(x1)} ${r1(ym)}H${r1(x2)}"/>`;
+        else if (cls === 'adp') sym = `<circle class="adp-pt" cx="${r1(x1 + 13)}" cy="${r1(ym)}" r="3.5" stroke="#555"/>`;
+        else sym = `<line class="${cls}" x1="${r1(x1)}" y1="${r1(ym)}" x2="${r1(x2)}" y2="${r1(ym)}"/>`;
+        o.push(sym + `<text class="legend" x="${r1(lx + 42)}" y="${r1(yy)}">${esc(txt)}</text>`);
+      });
+      return o.join('') + '</g>';
+    };
+    // corners the legend may take, in order of preference (psy: dry and cold corner is empty; hx: fog region)
+    const lowH = type === 'hx' && lines.scale ? 30 : 10;   // keep the edge-scale labels inside the bottom edge free
+    const legCands = type === 'psy'
+      ? [[M.l + 10, M.t + 10], [BOX.x1 - lw - 10, M.t + 10], [BOX.x1 - lw - 10, BOX.y1 - lh - 10]]
+      : [[BOX.x1 - lw - 10, BOX.y1 - lh - lowH], [BOX.x1 - lw - 10, M.t + 10], [M.l + 10, BOX.y1 - lh - lowH], [M.l + 10, M.t + 10]];
+    const legendAt = out.push('') - 1;
 
     /* --- user points & processes --- */
-    const pts = opts.points || [];
     const g = [`<g id="${idp}user-layer">`];
-    // process lines: opts.segments = [{a, b, color}] (point indices; one colour per sequence)
-    const segs = opts.connect ? (opts.segments || []) : [];
-    const colors = [...new Set(segs.map(sg => sg.color))];
+    const segPix = [];   // drawn process lines in view units (obstacles for labels and the legend)
+    /** Shorten a polyline at its end by `rest` px. */
+    const shortenEnd = (sc, rest) => {
+      while (sc.length > 1 && rest > 0) {
+        const e = sc[sc.length - 1], q = sc[sc.length - 2];
+        const d = Math.hypot(e[0] - q[0], e[1] - q[1]);
+        if (d > rest) { const k = (d - rest) / d; sc[sc.length - 1] = [q[0] + (e[0] - q[0]) * k, q[1] + (e[1] - q[1]) * k]; rest = 0; }
+        else { sc.pop(); rest -= d; }
+      }
+    };
     g.push('<defs>' + colors.map((c, k) => `<marker id="${idp}arrow-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`).join('') + '</defs>');
     // decorative stones (easter egg): filled outlines through their points
+    g.push(`<g clip-path="url(#${clipId}-box)">`);   // process lines end at the plot frame
     for (const st of opts.stones || []) {
       if (st.length < 3) continue;
       g.push(`<path class="stone" d="${pathOf(st.map(i => m.xy(pts[i].t, pts[i].W)))}Z"/>`);
@@ -535,33 +639,117 @@
         // coil given by its apparatus dew point: dashed continuation of the coil line to the ADP
         const ext = P.processPath(pts[sg.b], sg.adp, p).map(q => m.xy(q.t, q.W));
         const [ax, ay] = m.xy(sg.adp.t, sg.adp.W);
+        segPix.push(ext);
         g.push(`<path class="adp-line" stroke="${sg.color}" d="${pathOf(ext)}"/>` +
           `<circle class="adp-pt" cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="3.5" stroke="${sg.color}"/>` +
           `<text class="adp-lbl" x="${(ax + 6).toFixed(1)}" y="${(ay + 12).toFixed(1)}" fill="${sg.color}">ADP</text>`);
       }
       // path that never crosses the saturation curve (straight where possible)
       const sc = P.processPath(pts[sg.a], pts[sg.b], p, sg.rhLim).map(q => m.xy(q.t, q.W));
-      // shorten the end by 8 px so the arrow stops at the point's circle
-      let rest = 8;
-      while (sc.length > 1 && rest > 0) {
-        const e = sc[sc.length - 1], q = sc[sc.length - 2];
-        const d = Math.hypot(e[0] - q[0], e[1] - q[1]);
-        if (d > rest) { const k = (d - rest) / d; sc[sc.length - 1] = [q[0] + (e[0] - q[0]) * k, q[1] + (e[1] - q[1]) * k]; rest = 0; }
-        else { sc.pop(); rest -= d; }
-      }
+      segPix.push(sc.slice());
+      shortenEnd(sc, 8);   // the arrow stops at the point's circle
       if (sc.length < 2) continue;
-      g.push(`<path class="proc" stroke="${sg.color}" stroke-linejoin="round" marker-end="url(#${idp}arrow-${colors.indexOf(sg.color)})" d="${pathOf(sc)}"/>`);
+      const dash = dashOf(sg.seq);
+      g.push(`<path class="proc" stroke="${sg.color}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" marker-end="url(#${idp}arrow-${colors.indexOf(sg.color)})" d="${pathOf(sc)}"/>`);
     }
+    // mixing: dashed arrows from both streams to the mixture (a straight line in h–x)
+    for (const mx of mixes) {
+      for (const s0 of [mx.a, mx.b]) {
+        const sc = P.processPath(pts[s0], pts[mx.m], p).map(q => m.xy(q.t, q.W));
+        segPix.push(sc.slice());
+        shortenEnd(sc, 8);
+        if (sc.length < 2) continue;
+        g.push(`<path class="mix-line" stroke="${mx.color}" marker-end="url(#${idp}arrow-${colors.indexOf(mx.color)})" d="${pathOf(sc)}"/>`);
+      }
+    }
+    g.push('</g>');
+    let outside = 0;
+    const shown = [];   // points inside the chart: {i, x, y}
     pts.forEach((pt, i) => {
       const [x, y] = m.xy(pt.t, pt.W);
-      if (pt.deco) { g.push(`<circle class="pt" data-idx="${i}" cx="${r1(x)}" cy="${r1(y)}" r="3.5" fill="#5d5448"/>`); return; }
+      // a point outside the chart range is not drawn (it is still in the tables); the title counts it
+      if (!(x >= BOX.x0 - 0.5 && x <= BOX.x1 + 0.5 && y >= BOX.y0 - 0.5 && y <= BOX.y1 + 0.5)) { if (!pt.deco) outside++; return; }
+      shown.push({ i, x, y });
+    });
+    const ptCircles = shown.map(({ x, y }) => ({ x0: x - 8, x1: x + 8, y0: y - 8, y1: y + 8 }));
+    const ptLabels = [];
+    // label positions around a point: right above first, then the other sides
+    const SPOTS = [[9, -8, 'start'], [11, 5, 'start'], [9, 19, 'start'], [0, -13, 'middle'], [0, 25, 'middle'], [-9, -8, 'end'], [-11, 5, 'end'], [-9, 19, 'end']];
+    for (const { i, x, y } of shown) {
+      const pt = pts[i];
+      if (pt.deco) { g.push(`<circle class="pt" data-idx="${i}" cx="${r1(x)}" cy="${r1(y)}" r="3.5" fill="#5d5448"/>`); continue; }
       const c = POINT_COLORS[i % POINT_COLORS.length];
+      const txt = pt.name || String(i + 1);
+      let best = null;
+      SPOTS.forEach(([dx, dy, anchor], k) => {
+        const b = textBox(x + dx, y + dy, 0, txt, 14, anchor, 0, true);
+        let sc = k * 0.2;
+        if (b.x0 < BOX.x0 || b.x1 > BOX.x1 || b.y0 < BOX.y0 || b.y1 > BOX.y1) sc += 100;
+        for (const o of ptLabels) if (overlap(o, b)) sc += 50;
+        ptCircles.forEach((o, n) => { if (shown[n].i !== i && overlap(o, b)) sc += 40; });
+        for (const pl of segPix) if (polyHits(pl, b)) sc += 10;
+        for (const r of dirRays) if (polyHits(r.line, b)) sc += 3;
+        for (const f of fixed) if (overlap(f, b)) sc += 5;
+        if (!best || sc < best.sc) best = { sc, dx, dy, anchor, b };
+      });
+      ptLabels.push(best.b);
       g.push(`<circle class="pt-hit" data-idx="${i}" cx="${r1(x)}" cy="${r1(y)}" r="13"/>`);
       g.push(`<circle class="pt" data-idx="${i}" cx="${r1(x)}" cy="${r1(y)}" r="6.5" fill="${c}"/>`);
-      g.push(`<text class="pt-lbl" x="${r1(x + 9)}" y="${r1(y - 8)}" fill="${c}">${esc(pt.name || String(i + 1))}</text>`);
-    });
+      g.push(`<text class="pt-lbl" x="${r1(x + best.dx)}" y="${r1(y + best.dy)}" text-anchor="${best.anchor}" fill="${c}">${esc(txt)}</text>`);
+    }
     g.push('</g>');
     out.push(g.join(''));
+
+    /* --- legend: the corner that covers the fewest points, labels and process lines --- */
+    let bestL = null;
+    legCands.forEach(([lx, ly], k) => {
+      const b = { x0: lx - 4, x1: lx + lw + 4, y0: ly - 4, y1: ly + lh + 4 };
+      let sc = k * 0.5;
+      for (const o of ptCircles) if (overlap(o, b)) sc += 20;
+      for (const o of ptLabels) if (overlap(o, b)) sc += 20;
+      for (const pl of segPix) if (polyHits(pl, b)) sc += 6;
+      for (const r of dirRays) if (polyHits(r.line, b)) sc += 3;
+      for (const f of fixed) if (overlap(f, b)) sc += 4;
+      for (const L of labels) if (L.prio <= 3 && overlap(L.box, b)) sc += 2;   // φ, h and saturation labels it would hide
+      if (!bestL || sc < bestL.sc) bestL = { sc, lx, ly, b };
+    });
+    out[legendAt] = legendSvg(bestL.lx, bestL.ly);
+
+    /* --- direction ray labels: beside each ray; one that would overlap moves further back along its ray --- */
+    const taken = [bestL.b, ...ptLabels, ...ptCircles];
+    const dirOut = [];
+    for (const { e, d, items, names } of [...dirRays].sort((a, b) => (a.e.y - b.e.y) || (a.e.x - b.e.x))) {
+      const anchor = d[0] > 0.7 ? 'end' : 'start';
+      let best = null;
+      for (let k = 0; k < 24 && !best; k++) {
+        for (const side of [1, -1]) {
+          const back = 24 + k * 15;
+          const lx = e.x - d[0] * back - side * d[1] * 7, ly = e.y - d[1] * back + side * d[0] * 7 + 4;
+          const t0 = textBox(lx, ly, 0, names, 12, anchor, 0, true);
+          const r = { x0: t0.x0 - 3, x1: t0.x1 + 3, y0: t0.y0 - 2, y1: t0.y1 + 2 };   // room for the white halo
+          if (r.x0 < BOX.x0 + 2 || r.x1 > BOX.x1 - 2 || r.y0 < BOX.y0 + 2 || r.y1 > BOX.y1 - 2 || taken.some(o => overlap(o, r))) continue;
+          best = { lx, ly, r };
+          break;
+        }
+      }
+      if (!best) continue;   // no free place: the ray's hover text and the legend still name it
+      taken.push(best.r);
+      dirOut.push(`<text class="lbl dir-lbl" x="${r1(best.lx)}" y="${r1(best.ly)}" text-anchor="${anchor}" style="fill:${items[0].color}">${esc(names)}</text>`);
+    }
+    out[dirAt] = dirOut.join('');
+
+    /* --- line labels: drawn only where they overlap nothing more important (lower prio first) --- */
+    const blockers = fixed.concat(taken);
+    const kept = [];
+    out[labelsAt] = labels.sort((a, b) => a.prio - b.prio).filter(L => {
+      if (blockers.some(o => overlap(o, L.box)) || kept.some(o => overlap(o, L.box))) return false;
+      kept.push(L.box);
+      return true;
+    }).map(L => L.svg).join('');
+    if (outside) {
+      const i = out.findIndex(x => typeof x === 'string' && x.startsWith('<text class="title"'));
+      if (i >= 0) out[i] = out[i].replace('</text>', `<tspan class="out-note"> · ${esc(tr('outOfRange', { n: outside }))}</tspan></text>`);
+    }
 
     svg.setAttribute('viewBox', `0 0 ${VW} ${VH}`);
     svg.innerHTML = out.join('\n');
@@ -572,5 +760,5 @@
   /** Colours of process sequences (lines and arrows). */
   const SEQ_COLORS = ['#222222', '#c2185b', '#00838f', '#6a1b9a', '#e65100', '#2e7d32', '#1565c0', '#795548'];
 
-  root.PsyChart = { render, POINT_COLORS, SEQ_COLORS, VW, VH };
+  root.PsyChart = { render, POINT_COLORS, SEQ_COLORS, SEQ_DASH, VW, VH };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -81,6 +81,11 @@
           <input id="step-adp" aria-describedby="step-preview" data-desc="step-preview" data-i18n-aria="aStepAdp" type="text" inputmode="decimal" value="10">
           <span class="unit" id="step-adp-unit"></span>
         </div>
+        <div class="pair" id="step-tref-row" hidden>
+          <label for="step-tref" data-i18n="stepTref" data-i18n-title="trefTitle">t other air</label>
+          <input id="step-tref" aria-describedby="step-preview" data-desc="step-preview" data-i18n-aria="aStepTref" type="text" inputmode="decimal" value="22">
+          <span class="unit" id="step-tref-unit"></span>
+        </div>
         <div class="field" id="step-rhmax-row">
           <label for="step-rhmax" data-i18n="stepRhMax">Max. φ at coil outlet</label>
           <select id="step-rhmax"></select>
@@ -105,6 +110,10 @@
           <select id="mix-b" data-i18n-aria="aMixB"></select>
           <input id="mix-mb" data-i18n-aria="aMixMb" type="text" inputmode="decimal" value="1" data-i18n-title="mixMbTitle">
         </div>
+        <div class="field">
+          <label for="mix-unit" data-i18n="mixUnit">Unit of both air flows</label>
+          <select id="mix-unit"></select>
+        </div>
         <button id="btn-mix" data-i18n="mixAdd">Add mixture point</button>
         <p class="hint" data-i18n="mixHint"></p>
         <p class="msg" id="mix-msg"></p>
@@ -127,6 +136,7 @@
           <span class="unit" id="p-unit"></span>
         </div>
         <p class="hint" id="p-info"></p>
+        <p class="hint" data-i18n="pHint"></p>
         <p class="msg" id="p-msg"></p>
         </details>
       </section>
@@ -138,6 +148,8 @@
         <div class="pair"><label for="r-tmax">t max</label><input id="r-tmax" type="text" inputmode="decimal"><span class="unit u-temp"></span></div>
         <div class="pair"><label for="r-wmax">x max</label><input id="r-wmax" type="text" inputmode="decimal"><span class="unit u-hum"></span></div>
         <p class="msg" id="range-msg"></p>
+        <div class="row"><button id="btn-range-reset" data-i18n="zoomReset" data-i18n-title="zoomResetTitle">Reset view</button></div>
+        <p class="hint" data-i18n="zoomHint"></p>
         <h3 data-i18n="lines">Lines</h3>
         <div class="checks">
           <label><input type="checkbox" data-line="rh"> <span data-i18n="lnRh"></span></label>
@@ -179,7 +191,7 @@
     </aside>
 
     <main>
-      <div class="chart-wrap" id="chart-panel" role="tabpanel" tabindex="0" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight">
+      <div class="chart-wrap" id="chart-panel" role="tabpanel" tabindex="0" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight + - 0">
         <svg id="chart" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mollier h–x diagram" aria-describedby="chart-desc"></svg>
         <p id="chart-desc" class="sr-only" data-i18n="chartDesc"></p>
         <div id="tooltip" hidden></div>
@@ -190,6 +202,11 @@
         <div class="tb-group">
           <button id="btn-undo" disabled aria-keyshortcuts="Control+Z" data-i18n="undo" data-i18n-title="undoTitle">Undo</button>
           <button id="btn-redo" disabled aria-keyshortcuts="Control+Y" data-i18n="redo" data-i18n-title="redoTitle">Redo</button>
+        </div>
+        <div class="tb-group">
+          <button id="btn-zoom-in" aria-keyshortcuts="+" data-i18n="zoomIn" data-i18n-title="zoomInTitle">Zoom in</button>
+          <button id="btn-zoom-out" aria-keyshortcuts="-" data-i18n="zoomOut" data-i18n-title="zoomOutTitle">Zoom out</button>
+          <button id="btn-zoom-reset" aria-keyshortcuts="0" data-i18n="zoomReset" data-i18n-title="zoomResetTitle">Reset view</button>
         </div>
         <div class="tb-group">
           <label><input type="checkbox" id="opt-connect"> <span data-i18n="connect"></span></label>
@@ -226,6 +243,7 @@
       <div id="seq-wrap"></div>
     </main>
   </div>
+  <footer class="app-foot" id="app-foot"></footer>
 
   <div id="sr-status" class="sr-only" role="status" aria-live="polite"></div>
   <div id="sr-alert" class="sr-only" role="alert"></div>

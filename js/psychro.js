@@ -12,6 +12,9 @@
   const EPS = 0.621945;          // Mw / Mda
   const P_STD = 101325;          // Pa
   const R_DA = 0.287042;         // kJ/(kg·K)
+  // Valid range of the Hyland–Wexler saturation pressure equations (ASHRAE Fundamentals 2017, ch. 1)
+  const T_LO = -100, T_HI = 200;  // °C
+  const METHOD = 'ASHRAE Handbook – Fundamentals 2017, ch. 1 (Hyland–Wexler)';
 
   /** Saturation pressure of water vapour [Pa] over ice (t<0) or liquid water (t≥0). */
   function pws(t) {
@@ -156,10 +159,15 @@
    */
   /** Error with a code, so the user interface can show a translated message. */
   function solveError(code, msg) { const e = new Error(msg); e.code = code; return e; }
+  /** Throws when a dry-bulb temperature lies outside the valid range of the equations. */
+  function checkRange(t) {
+    if (t < T_LO - 1e-9 || t > T_HI + 1e-9) throw solveError('errTRange', 'The temperature is outside the valid range of the equations (−100 to +200 °C).');
+  }
 
   function solve(a, va, b, vb, p) {
     if (a === b) throw solveError('errSame', 'Choose two different properties.');
     if (!isFinite(va) || !isFinite(vb)) throw solveError('errNumbers', 'Enter valid numbers.');
+    for (const [k, v] of [[a, va], [b, vb]]) if (k === 't' || k === 'twb' || k === 'tdp') checkRange(v);
     let t, W;
     if (b === 't') { [a, va, b, vb] = [b, vb, a, va]; }
     const wKeys = ['W', 'tdp'];
@@ -187,12 +195,15 @@
     if (W < -1e-9) throw solveError('errNegative', 'Resulting humidity ratio is negative – check the values.');
     W = Math.max(W, 0);
     if (W > wsat(t, p) * (1 + 1e-6)) throw solveError('errSupersat', 'State is supersaturated (RH > 100 %).');
+    checkRange(t);
     return { t, W };
   }
 
   /**
    * One process step from state `from` ({t, W}) with a single target value.
    *   type 'heat'      – constant x; target t (higher) or RH (lower)
+   *                      key 'hrEff': sensible heat recovery with temperature efficiency val (0–1) against the
+   *                      other air stream at opts.tRef [°C]: t = t0 + val·(tRef − t0) (heats or cools, x constant)
    *   type 'cool'      – target t: constant x until φ reaches opts.rhMax (default 1 = saturation),
    *                      below that the air leaves at φ = rhMax (coil outlet, condensation);
    *                      target RH: constant x (must be ≤ rhMax);
@@ -202,7 +213,7 @@
    *                      key 'adpT': same model, val = outlet temperature; the bypass factor follows
    *   type 'steam'     – steam humidification, constant t; target W or RH (higher)
    *   type 'adiabatic' – adiabatic (evaporative) humidification, constant h; target t (lower), W or RH (higher)
-   * key ∈ {'t', 'W', 'RH', 'adpBf', 'adpT'}, val in SI (RH and BF as fractions). Returns {t, W}; throws coded errors.
+   * key ∈ {'t', 'W', 'RH', 'adpBf', 'adpT', 'hrEff'}, val in SI (RH and BF as fractions). Returns {t, W}; throws coded errors.
    */
   function processStep(type, from, key, val, p, opts) {
     const t0 = from.t, W0 = from.W;
@@ -220,6 +231,12 @@
         W = W0;
         if (key === 't') { if (val < t0 - tolT) throw dirErr(); t = val; }
         else if (key === 'RH') { if (val > rh0 + 1e-9) throw dirErr(); t = tGivenW(W0, 'RH', val, p); }
+        else if (key === 'hrEff') {
+          if (!(val > 0 && val <= 1)) throw solveError('errEff', 'The efficiency must be above 0 and at most 100 %.');
+          const tRef = opts && opts.tRef;
+          if (!isFinite(tRef)) throw solveError('errNumbers', 'Enter valid numbers.');
+          t = t0 + val * (tRef - t0);
+        }
         else throw keyErr();
         break;
       case 'cool':
@@ -266,6 +283,7 @@
     if (!isFinite(t) || !isFinite(W)) throw solveError('errNoState', 'No state found for this combination.');
     if (W < -tolW) throw solveError('errNegative', 'Resulting humidity ratio is negative – check the values.');
     if (W > wsat(t, p) * (1 + 1e-6)) throw solveError('errSupersat', 'State is supersaturated (RH > 100 %).');
+    checkRange(t);
     return { t, W: Math.max(W, 0) };
   }
 
@@ -418,7 +436,7 @@
   }
 
   const api = {
-    T0, EPS, P_STD, INPUT_KEYS,
+    T0, EPS, P_STD, INPUT_KEYS, T_LO, T_HI, METHOD,
     pws, tsatFromP, pressureFromAltitude, altitudeFromPressure,
     wFromPw, pwFromW, wsat, enthalpy, tFromHW, specVolume, density, relHum,
     dewPoint, wFromRH, wFromWetBulb, tOnWetBulbLine, wetBulb, hCondensate, adpPoint, coilADP,

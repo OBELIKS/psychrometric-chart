@@ -91,6 +91,8 @@ main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 #chart { width: 100%; height: auto; display: block; user-select: none; touch-action: pan-x pan-y pinch-zoom; }
 #chart circle.pt, #chart circle.pt-hit { touch-action: none; }
 #chart.click-add { cursor: crosshair; }
+#chart.panning { cursor: grabbing; }
+#zoom-rect { fill: rgba(11, 92, 173, .12); stroke: #0b5cad; stroke-width: 1.5; stroke-dasharray: 4 3; pointer-events: none; }
 #tooltip {
   position: absolute; pointer-events: none; background: rgba(20, 26, 34, .92); color: #fff;
   padding: 7px 9px; border-radius: 6px; font-size: var(--fs-xs); line-height: 1.45; white-space: nowrap; z-index: 5;
@@ -202,10 +204,10 @@ section.fold > details > :last-child { margin-bottom: 12px; }
 #print-view { display: none; }
 @media print {
   @page { size: A4 landscape; margin: 10mm; }
-  body > header, body > .layout { display: none !important; }
+  body > header, body > .layout, body > .app-foot { display: none !important; }
   body { background: #fff; }
   #print-view { display: block; font-size: 9pt; color: #000; }
-  #print-view .pv-head { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #999; margin-bottom: 3mm; }
+  #print-view .pv-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #999; margin-bottom: 3mm; }
   #print-view h1 { font-size: 14pt; margin: 0; }
   #print-view h2 { font-size: 11pt; margin: 4mm 0 1mm; }
   #print-view p { margin: 0 0 2mm; }
@@ -217,3 +219,6 @@ section.fold > details > :last-child { margin-bottom: 12px; }
   #print-view th:first-child, #print-view td:first-child, #print-view th:nth-child(2), #print-view td:nth-child(2) { text-align: left; }
   #print-view tr.total td { font-weight: 700; }
 }
+.app-foot { padding: 4px 16px 16px; color: var(--muted); font-size: var(--fs-xs); }
+#tooltip .tip-warn { color: #ffd2cc; }
+#print-view .pv-meta { flex-basis: 100%; font-size: 8pt; color: #333; }
