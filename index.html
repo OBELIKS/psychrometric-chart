@@ -108,6 +108,30 @@
         </div>
         </details>
       </section>
+
+      <section class="fold">
+        <details data-fold="doc">
+        <summary><h2 data-i18n="docTitle">Printout header &amp; footer</h2><span class="sum-val" id="sum-doc"></span></summary>
+        <h3 data-i18n="docCompany">Company (this browser, all projects)</h3>
+        <div class="field"><label for="co-name" data-i18n="coName">Company name</label><input id="co-name" type="text" maxlength="200" data-co="name" autocomplete="organization"></div>
+        <div class="field"><label for="co-address" data-i18n="coAddress">Address</label><textarea id="co-address" rows="2" maxlength="500" data-co="address" autocomplete="street-address"></textarea></div>
+        <div class="field"><label for="co-contact" data-i18n="coContact">Phone, e-mail, web</label><textarea id="co-contact" rows="2" maxlength="500" data-co="contact"></textarea></div>
+        <div class="field"><span class="flabel" data-i18n="coLogo">Logo</span>
+          <div class="logo-row"><img id="co-logo-img" alt="" hidden>
+            <button id="btn-logo" type="button" data-i18n="coLogoPick">Choose image …</button>
+            <button id="btn-logo-rm" type="button" class="danger" data-i18n="coLogoRm" hidden>Remove</button>
+            <input id="co-logo-file" type="file" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp" hidden></div>
+          <p class="hint" data-i18n="coLogoHint"></p></div>
+        <div class="field"><label for="co-footer" data-i18n="coFooter">Footer text (every page)</label><input id="co-footer" type="text" maxlength="200" data-co="footer"></div>
+        <h3 data-i18n="docProject">This project</h3>
+        <div class="field"><label for="doc-no" data-i18n="docNo">Project no.</label><input id="doc-no" type="text" maxlength="200" data-doc="no"></div>
+        <div class="field"><label for="doc-client" data-i18n="docClient">Client</label><input id="doc-client" type="text" maxlength="200" data-doc="client"></div>
+        <div class="field"><label for="doc-by" data-i18n="docBy">Prepared by</label><input id="doc-by" type="text" maxlength="200" data-doc="by" autocomplete="name"></div>
+        <div class="field"><label for="doc-checked" data-i18n="docChecked">Checked by</label><input id="doc-checked" type="text" maxlength="200" data-doc="checked"></div>
+        <p class="hint" data-i18n="docHint"></p>
+        <p class="msg" id="doc-msg"></p>
+        </details>
+      </section>
     </aside>
 
     <main>
@@ -141,6 +165,10 @@
             <select id="print-what" data-i18n-title="printWhatTitle" data-i18n-aria="aPrintWhat">
               <option value="current" data-i18n="printCurrent">current chart</option>
               <option value="both" data-i18n="printBoth">both charts</option>
+            </select>
+            <select id="print-orient" data-i18n-title="printOrientTitle" data-i18n-aria="aPrintOrient">
+              <option value="landscape" data-i18n="printLandscape">A4 landscape</option>
+              <option value="portrait" data-i18n="printPortrait">A4 portrait</option>
             </select>
             <button id="btn-print" data-i18n="printPdf" data-i18n-title="printPdfTitle">Print / PDF</button>
           </span>

@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.2.0';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.3.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -42,13 +42,32 @@
     connect: true,
     clickAdd: false,   // off by default: a click on the chart while looking at it should not add a point
     enCat: 'II',
-    printWhat: 'current',   // PDF printout: 'current' chart or 'both'    // EN 16798-1 category of the comfort zones drawn
+    printWhat: 'current',   // PDF printout: 'current' chart or 'both'
+    printOrient: 'landscape',   // PDF printout: A4 'landscape' (one chart per page) or 'portrait'
     coilRhMax: 1,   // max. φ at the cooling coil outlet for new sequences (1 = ideal, saturated)
     mixUnit: 'm³/h',   // unit of the two air flows in the mixing form
     project: '',    // project name
+    doc: { no: '', client: '', by: '', checked: '' },   // printout header: project no., client, prepared by, checked by
   };
 
   let S = load();
+
+  /* printout header & footer: company data, kept in this browser for all projects (not part of a project or of undo) */
+  const CO_KEY = 'psychro-company';
+  const CO_FIELDS = ['name', 'address', 'contact', 'footer'];
+  function cleanCompany(c) {
+    const o = {};
+    c = c && typeof c === 'object' ? c : {};
+    for (const k of CO_FIELDS) o[k] = typeof c[k] === 'string' ? c[k].slice(0, 500) : '';
+    // a logo is a small image stored as a data URL
+    o.logo = typeof c.logo === 'string' && /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,/.test(c.logo) && c.logo.length < 300000 ? c.logo : '';
+    return o;
+  }
+  let CO = (() => { try { return cleanCompany(JSON.parse(localStorage.getItem(CO_KEY) || '{}')); } catch (e) { return cleanCompany({}); } })();
+  function saveCompany() {
+    try { localStorage.setItem(CO_KEY, JSON.stringify(CO)); return true; } catch (e) { return false; }
+  }
+  const companyEmpty = c => !CO_FIELDS.some(k => c[k]) && !c.logo;
   let U = new Units(S.units);
   I18n.lang = S.lang;
   let mapping = null;
@@ -107,11 +126,15 @@
     if (!ok(d.numFmt, ['de-DE', 'en-US'])) d.numFmt = D.numFmt;
     if (!ok(d.enCat, ['I', 'II', 'III'])) d.enCat = D.enCat;
     if (!ok(d.printWhat, ['current', 'both'])) d.printWhat = D.printWhat;
+    if (!ok(d.printOrient, ['landscape', 'portrait'])) d.printOrient = D.printOrient;
     if (!(isFinite(d.altitude) && d.altitude > -500 && d.altitude < 11000)) d.altitude = D.altitude;
     if (!(isFinite(d.p) && d.p > 20000 && d.p < 200000)) d.p = D.p;
     const r = d.range;
     if (!(isFinite(r.tMin) && isFinite(r.tMax) && r.tMax - r.tMin >= 5 && isFinite(r.Wmax) && r.Wmax > 0)) d.range = Object.assign({}, D.range);
     d.project = typeof d.project === 'string' ? d.project.slice(0, 200) : '';
+    const doc = s && typeof s === 'object' && s.doc && typeof s.doc === 'object' ? s.doc : {};
+    d.doc = {};
+    for (const k of Object.keys(D.doc)) d.doc[k] = typeof doc[k] === 'string' ? doc[k].slice(0, 200) : '';
     if (!validRh(d.coilRhMax)) d.coilRhMax = 1;
     if (!QUANTITIES.flow.units[d.mixUnit]) d.mixUnit = D.mixUnit;
     return d;
@@ -133,7 +156,7 @@
 
   /* ---------- undo / redo (in memory, this session) ---------- */
   // view preferences are not project changes: switching language or chart tab is not undone
-  const VIEW_KEYS = { lang: 0, chart: 0, numFmt: 0, printWhat: 0 };
+  const VIEW_KEYS = { lang: 0, chart: 0, numFmt: 0, printWhat: 0, printOrient: 0 };
   const histKey = st => JSON.stringify(Object.assign({}, st, VIEW_KEYS));
   const hist = { undo: [], redo: [], last: null, restoring: false, max: 50 };
   /** Called on every save: remember the previous state when the project changed. */
@@ -154,7 +177,7 @@
   }
   /** Replace the project with a remembered state, keeping the view preferences. */
   function restoreState(k) {
-    const keep = { lang: S.lang, chart: S.chart, numFmt: S.numFmt, printWhat: S.printWhat };
+    const keep = { lang: S.lang, chart: S.chart, numFmt: S.numFmt, printWhat: S.printWhat, printOrient: S.printOrient };
     hist.restoring = true;
     S = normalize(Object.assign(JSON.parse(k), keep));
     U = new Units(S.units);
@@ -432,15 +455,17 @@
   }
   const PROJECT_APP = 'psychrometric-chart';
   function exportProject() {
-    const data = { app: PROJECT_APP, format: 2, saved: new Date().toISOString(), project: S };
+    // the company data goes along, so the printout header can be restored on another computer
+    const data = { app: PROJECT_APP, format: 2, saved: new Date().toISOString(), project: S, company: CO };
     download(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), fileSlug('psychrometric-project') + '.json');
     msg('proj-msg', tr('projExported'), true);
   }
   /** Replace the current project with the one in a project file (text). Language stays as chosen. */
   function importProject(text, fileName) {
-    let src;
+    let src, co = null;
     try {
       const data = JSON.parse(text);
+      if (data && data.app === PROJECT_APP && data.company) co = cleanCompany(data.company);
       src = data && data.app === PROJECT_APP ? data.project : data;
       if (!src || typeof src !== 'object' || !Array.isArray(src.points)) throw new Error('format');
     } catch (e) { msg('proj-msg', tr('projBadFile', { f: fileName })); return; }
@@ -448,6 +473,8 @@
     S = normalize(src);
     S.lang = lang;
     if (!S.project) S.project = fileName.replace(/\.json$/i, '');
+    // company data of the file only when this browser has none yet (never replaces your own)
+    if (co && !companyEmpty(co) && companyEmpty(CO)) { CO = co; saveCompany(); }
     U = new Units(S.units);
     S.seqs.forEach(q => { q.flow.kind = U.def('flow').kind; });
     recalcAll();
@@ -465,9 +492,29 @@
     const pTxt = `p = ${fmt(U.to('press', p), U.decimals('press'))} ${U.sym('press')}` +
       (S.pMode === 'alt' ? ` (${tr('altitude')} ${fmt(U.to('len', S.altitude), 0)} ${U.sym('len')})` : '');
     const types = S.printWhat === 'both' ? ['hx', 'psy'] : [S.chart];
-    let html = `<div class="pv-head"><h1>${esc(S.project || tr('appTitle'))}</h1>` +
-      `<div>${esc(tr('printDate'))} ${today()} · ${esc(pTxt)}</div>` +
-      `<div class="pv-meta">${esc(tr('lblMethod'))}: ${esc(tr('method'))} · ${esc(tr('lblVersion'))}: ${VERSION}</div></div>`;
+    // paper orientation: an @page rule after the style sheet (also used when printing with Ctrl+P)
+    let ps = $('page-style');
+    if (!ps) { ps = document.createElement('style'); ps.id = 'page-style'; document.head.appendChild(ps); }
+    // footer on every page (page margin boxes): free text, project, page number and date
+    const css = v => '"' + String(v).replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ') + '"';
+    const projTxt = [S.project, S.doc.no].filter(Boolean).join(' · ');
+    const box = 'font: 8pt Arial, Helvetica, sans-serif; color: #444;';
+    ps.textContent = `@page { size: A4 ${S.printOrient}; margin: 10mm 10mm 14mm;` +
+      ` @bottom-left { content: ${css(CO.footer)}; ${box} text-align: left; vertical-align: middle; }` +
+      ` @bottom-center { content: ${css(projTxt)}; ${box} vertical-align: middle; }` +
+      ` @bottom-right { content: ${css(tr('pageOf', { d: today() }))} counter(page) " / " counter(pages); ${box} text-align: right; vertical-align: middle; } }`;
+    const hasCo = !!(CO.name || CO.address || CO.contact || CO.logo);
+    $('print-view').classList.toggle('pv-portrait', S.printOrient === 'portrait');
+    $('print-view').classList.toggle('pv-has-co', hasCo);
+    const ml = t => esc(t).replace(/\n/g, '<br>');
+    const kv = [['docNo', S.doc.no], ['docClient', S.doc.client], ['docBy', S.doc.by], ['docChecked', S.doc.checked], ['printDate', today()]]
+      .filter(([, v]) => v).map(([k, v]) => `<tr><th>${esc(tr(k))}</th><td>${esc(v)}</td></tr>`).join('');
+    let html = '<div class="pv-head">' +
+      (hasCo ? `<div class="pv-co">${CO.logo ? `<img class="pv-logo" src="${escAttr(CO.logo)}" alt="">` : ''}<div>` +
+        (CO.name ? `<div class="pv-coname">${esc(CO.name)}</div>` : '') + (CO.address ? `<div>${ml(CO.address)}</div>` : '') +
+        (CO.contact ? `<div>${ml(CO.contact)}</div>` : '') + '</div></div>' : '') +
+      `<div class="pv-proj"><h1>${esc(S.project || tr('appTitle'))}</h1><table class="pv-kv">${kv}</table></div>` +
+      `<div class="pv-meta">${esc(pTxt)} · ${esc(tr('lblMethod'))}: ${esc(tr('method'))} · ${esc(tr('lblVersion'))}: ${VERSION}</div></div>`;
     types.forEach((type, k) => {
       html += `<div class="pv-chart${k ? ' pv-break' : ''}"><svg id="pv-${type}" xmlns="http://www.w3.org/2000/svg"></svg></div>`;
     });
@@ -1222,7 +1269,19 @@
   }
 
   /* ---------- controls: pressure, range, lines ---------- */
+  /** Fields of the printout header & footer section. */
+  function syncDoc() {
+    document.querySelectorAll('[data-co]').forEach(el => { if (el !== document.activeElement) el.value = CO[el.dataset.co]; });
+    document.querySelectorAll('[data-doc]').forEach(el => { if (el !== document.activeElement) el.value = S.doc[el.dataset.doc]; });
+    const img = $('co-logo-img');
+    img.hidden = !CO.logo;
+    if (CO.logo) img.src = CO.logo; else img.removeAttribute('src');
+    $('btn-logo-rm').hidden = !CO.logo;
+    $('btn-logo').textContent = tr(CO.logo ? 'coLogoChange' : 'coLogoPick');
+    $('sum-doc').textContent = CO.name || tr('docNotSet');
+  }
   function syncControls() {
+    syncDoc();
     document.querySelectorAll('.tabs button').forEach(b => {
       const on = b.dataset.chart === S.chart;
       b.classList.toggle('active', on);
@@ -1251,6 +1310,7 @@
     $('en-cat').value = S.enCat;
     $('project-name').value = S.project || '';
     $('print-what').value = S.printWhat === 'both' ? 'both' : 'current';
+    $('print-orient').value = S.printOrient;
     document.querySelectorAll('.hx-only').forEach(e => { e.hidden = S.chart !== 'hx'; });
     $('vol-label').textContent = tr(S.chart === 'hx' ? 'lnDens' : 'lnVol');
     $('opt-connect').checked = S.connect;
@@ -1813,10 +1873,48 @@
     $('btn-png').addEventListener('click', exportPNG);
     $('btn-print').addEventListener('click', printPdf);
     $('print-what').addEventListener('change', () => { S.printWhat = $('print-what').value; save(); });
+    $('print-orient').addEventListener('change', () => { S.printOrient = $('print-orient').value; save(); });
     window.addEventListener('beforeprint', () => { if (!$('print-view').innerHTML) buildPrintView(); });
     window.addEventListener('afterprint', () => { $('print-view').innerHTML = ''; });
     $('project-name').addEventListener('change', () => { S.project = $('project-name').value.trim(); updateTitle(); refresh(); });
     $('btn-proj-export').addEventListener('click', exportProject);
+
+    // printout header & footer
+    document.querySelectorAll('[data-co]').forEach(el => el.addEventListener('input', () => {
+      CO[el.dataset.co] = el.value;
+      if (!saveCompany()) msg('doc-msg', tr('coStoreErr'));
+      $('sum-doc').textContent = CO.name || tr('docNotSet');
+    }));
+    document.querySelectorAll('[data-doc]').forEach(el => {
+      el.addEventListener('input', () => { S.doc[el.dataset.doc] = el.value.trim(); });
+      el.addEventListener('change', () => { S.doc[el.dataset.doc] = el.value.trim(); save(); });
+    });
+    $('btn-logo').addEventListener('click', () => { $('co-logo-file').value = ''; $('co-logo-file').click(); });
+    $('co-logo-file').addEventListener('change', () => {
+      const f = $('co-logo-file').files[0];
+      if (!f) return;
+      if (!/^image\/(png|jpeg|gif|webp|svg\+xml)$/.test(f.type)) { msg('doc-msg', tr('coLogoType')); return; }
+      if (f.size > 200 * 1024) { msg('doc-msg', tr('coLogoSize')); return; }
+      const rd = new FileReader();
+      rd.onload = () => {
+        const old = CO.logo;
+        CO.logo = String(rd.result);
+        if (saveCompany()) msg('doc-msg', tr('coLogoOk'), true);
+        else { CO.logo = old; msg('doc-msg', tr('coStoreErr')); }
+        syncDoc();
+      };
+      rd.onerror = () => msg('doc-msg', tr('coLogoType'));
+      rd.readAsDataURL(f);
+    });
+    $('btn-logo-rm').addEventListener('click', () => {
+      // a stored logo cannot be undone: second click confirms
+      if (!confirmClick($('btn-logo-rm'), tr('delArmed'), tr('coLogoRm'), tr('coLogoRmConfirm'))) return;
+      CO.logo = '';
+      saveCompany();
+      msg('doc-msg', tr('coLogoRemoved'), true);
+      syncDoc();
+      $('btn-logo').focus();
+    });
     $('btn-proj-import').addEventListener('click', () => {
       // replacing a project with points needs a second click
       if (S.points.length && !confirmClick($('btn-proj-import'), tr('importConfirm'), tr('importProject'))) return;
