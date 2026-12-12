@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.3.0';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.4.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -102,6 +102,8 @@
             flow: Object.assign(newFlow(), q.flow),
             rhMax: validRh(q.rhMax) ? q.rhMax : firstCoolRh(d.points, q.pts, validRh(s.coilRhMax) ? s.coilRhMax : 1),
             egg: !!q.egg,
+            // type of the sequence (colour of its lines): 'auto' = detected from its steps
+            type: ['heat', 'cool', 'coolDehum', 'dehum', 'hum', 'heatHum', 'vent', 'other'].includes(q.type) ? q.type : 'auto',
           }));
         } else {
           // older save: all points formed one chain with one airflow
@@ -265,7 +267,33 @@
   const nameById = id => name(idxOf(id));
   const seqById = id => S.seqs.find(q => q.id === id);
   const seqName = q => q.name || tr('seqDefault', { n: S.seqs.indexOf(q) + 1 });
-  const seqColor = q => Chart.SEQ_COLORS[S.seqs.indexOf(q) % Chart.SEQ_COLORS.length];
+  /** Types of a sequence and the colour of their process lines (contrast ≥ 3:1 on white, apart from the chart's own line colours). */
+  const SEQ_TYPES = { heat: '#c62828', cool: '#0288d1', coolDehum: '#3949ab', dehum: '#00897b', hum: '#2e7d32', heatHum: '#e65100', vent: '#616161', other: '#8e24aa' };
+  /** Type detected from the processes of a sequence (mixing steps only count when there is nothing else). */
+  function autoType(q) {
+    const c = new Set();
+    let mixing = false;
+    for (let k = 1; k < q.pts.length; k++) {
+      const a = S.points[idxOf(q.pts[k - 1])], b = S.points[idxOf(q.pts[k])];
+      if (!a || !b) continue;
+      if (b.mix) { mixing = true; continue; }
+      c.add(P.classify(a, b));
+    }
+    const has = (...k) => k.some(x => c.has(x));
+    const H = has('heat', 'heatHum'), Hu = has('steam', 'adiabatic', 'heatHum', 'coolHum'), C = has('cool', 'coolHum', 'coolDehum');
+    if (has('coolDehum', 'dehum')) return C ? 'coolDehum' : 'dehum';
+    if (H && Hu) return 'heatHum';
+    if (Hu) return 'hum';
+    if (H && C) return 'other';
+    if (H) return 'heat';
+    if (C) return 'cool';
+    return mixing ? 'vent' : 'other';
+  }
+  const seqType = q => (q.type && SEQ_TYPES[q.type] ? q.type : autoType(q));
+  const seqTypeName = q => tr('st_' + seqType(q));
+  const seqColor = q => SEQ_TYPES[seqType(q)];
+  /** Line style: sequences of the same type are numbered 0, 1, 2 … (solid, dashed, dotted …). */
+  const seqDash = q => { const t = seqType(q); return S.seqs.filter(x => !x.egg && seqType(x) === t).indexOf(q); };
 
   function newSeq(pts, rhMax) {
     const q = { id: S.nextSeqId++, name: '', pts: pts || [], flow: newFlow(), rhMax: validRh(rhMax) ? rhMax : S.coilRhMax };
@@ -279,7 +307,7 @@
   function segments() {
     const out = [];
     for (const q of S.seqs.filter(x => !x.egg)) {
-      const c = seqColor(q);
+      const c = seqColor(q), dash = seqDash(q);
       for (let k = 1; k < q.pts.length; k++) {
         const a = idxOf(q.pts[k - 1]), b = idxOf(q.pts[k]);
         if (a < 0 || b < 0 || a === b) continue;
@@ -289,7 +317,7 @@
         const rhLim = own && !isAdpKey(st.key) ? seqRh(q) : 1;
         // a coil given by its ADP: draw the coil line on to the ADP
         const adp = own && isAdpKey(st.key) && isFinite(st.adp) ? { t: st.adp, W: P.wsat(st.adp, pressure()) } : null;
-        out.push({ a, b, color: c, rhLim, adp, seq: S.seqs.indexOf(q) });
+        out.push({ a, b, color: c, rhLim, adp, seq: S.seqs.indexOf(q), dash });
       }
     }
     return out;
@@ -315,7 +343,7 @@
       units: U, fmt, tr, lines, project: S.project,
       footer: `${tr('appTitle')} · ${tr('footVersion', { v: VERSION })} · ${tr('methodShort')}`,
       points: S.points, segments: segments(), connect: S.connect,
-      seqLegend: S.seqs.filter(q => !q.egg).map(q => ({ seq: S.seqs.indexOf(q), name: seqName(q), color: seqColor(q) })),
+      seqLegend: S.seqs.filter(q => !q.egg).map(q => ({ seq: S.seqs.indexOf(q), name: `${seqName(q)} – ${seqTypeName(q)}`, color: seqColor(q), dash: seqDash(q) })),
       mixes: S.connect ? S.points.map((pt, m) => {
         if (!pt.mix) return null;
         const a = idxOf(pt.mix.a), b = idxOf(pt.mix.b), q = seqOfPoint(pt.id);
@@ -365,8 +393,9 @@
       if (q.flow.val > 0) info.push(`${tr('airflowTitle')} ${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}`);
       info.push(isFinite(m) ? tr('massFlowInfo', { m: fmt(m, 4), mh: fmt(m * 3600, 0) }) : tr('noFlowInfo'));
       info.push(`${tr('seqRhMax')} ${fmt(seqRh(q) * 100, 0)} %`);
+      info.unshift(`${tr('seqTypeLbl')}: ${seqTypeName(q)}`);
       // the table can be wider than the box: the box scrolls and so must be reachable by keyboard
-      return `<div class="seq-block" style="--seq:${seqColor(q)}" role="region" tabindex="0" aria-label="${escAttr(seqName(q))}"><h2 class="seq-title">${esc(seqName(q))}</h2><p class="hint">${esc(info.join(' · '))}</p>` +
+      return `<div class="seq-block" style="--seq:${seqColor(q)};--seq-style:${seqDash(q) > 0 ? 'dashed' : 'solid'}" role="region" tabindex="0" aria-label="${escAttr(seqName(q))}"><h2 class="seq-title">${esc(seqName(q))}</h2><p class="hint">${esc(info.join(' · '))}</p>` +
         (q.pts.length > 1 ? processTable(q, m) : `<p class="hint">${esc(tr('seqNoSteps'))}</p>`) + '</div>';
     }).join('');
   }
@@ -538,6 +567,7 @@
       if (q.flow.val > 0) info.push(`${tr('airflowTitle')} ${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}`);
       if (isFinite(m)) info.push(tr('massFlowInfo', { m: fmt(m, 4), mh: fmt(m * 3600, 0) }));
       info.push(`${tr('seqRhMax')} ${fmt(seqRh(q) * 100, 0)} %`);
+      info.unshift(`${tr('seqTypeLbl')}: ${seqTypeName(q)}`);
       html += `<div class="pv-seq"><h2>${esc(seqName(q))}</h2><p>${esc(info.join(' · '))}</p>${processTable(q, m)}</div>`;
     }
     $('print-view').innerHTML = html;
@@ -890,7 +920,7 @@
   }
   function seqInfo(q) {
     const flow = q.flow.val > 0 ? `${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}` : tr('noFlowShort');
-    return { title: `<b>${esc(seqName(q))}</b>`, sub: esc(`${tr('stepsCount')}: ${q.pts.length - 1} · ${flow}`), err: false };
+    return { title: `<b>${esc(seqName(q))}</b>`, sub: esc(`${seqTypeName(q)} · ${tr('stepsCount')}: ${q.pts.length - 1} · ${flow}`), err: false };
   }
   /** Icon button: action, glyph, tooltip, accessible name. */
   const ib = (act, glyph, title, aria, cls, off) =>
@@ -928,7 +958,10 @@
     const ref = Math.min(q.flow.ref, q.pts.length - 1);
     const refOpts = q.pts.map((id, k) => `<option value="${k}"${k === ref ? ' selected' : ''}>${esc(tr('point'))} ${esc(nameById(id))}</option>`).join('');
     const flowTxt = q.flow.val > 0 ? fmtInput(U.to('flow', q.flow.val), U.decimals('flow')) : '';
+    const types = `<option value="auto"${!q.type || q.type === 'auto' ? ' selected' : ''}>${esc(tr('seqTypeAuto', { t: tr('st_' + autoType(q)) }))}</option>` +
+      Object.keys(SEQ_TYPES).map(t => `<option value="${t}"${q.type === t ? ' selected' : ''}>${esc(tr('st_' + t))}</option>`).join('');
     return field(key, 'sname', tr('seqNameLbl'), `<input type="text" data-f="sname" id="${fid(key, 'sname')}" maxlength="80" value="${escAttr(q.name)}" placeholder="${escAttr(seqName(q))}">`) +
+      field(key, 'stype', tr('seqTypeLbl'), `<select data-f="stype" id="${fid(key, 'stype')}">${types}</select>`, tr('seqTypeTitle')) +
       `<div class="field"><label for="${fid(key, 'flow')}" title="${escAttr(tr('airflowHint'))}">${esc(tr('airflowTitle'))}</label><div class="flow-row">` +
       `<input type="text" inputmode="decimal" data-f="flow" id="${fid(key, 'flow')}" value="${flowTxt}">` +
       `<select data-f="funit" aria-label="${escAttr(tr('aFlowUnit'))}">${units}</select></div></div>` +
@@ -991,7 +1024,7 @@
         `<span class="row-btns">${ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger')}</span></div></li>`;
     }
     const btns = ib('add-step', '+', tr('addStepTitle'), tr('aAddStep', { s: sn })) + ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger');
-    return `<li class="seq-row" data-seq="${q.id}" data-row="${key}" style="--seq:${seqColor(q)}">` + rowHead(key, seqInfo(q), btns, sn) +
+    return `<li class="seq-row" data-seq="${q.id}" data-row="${key}" style="--seq:${seqColor(q)};--seq-style:${seqDash(q) > 0 ? 'dashed' : 'solid'}">` + rowHead(key, seqInfo(q), btns, sn) +
       `<div class="row-body" id="body-${key}"${open.has(key) ? '' : ' hidden'}>${seqBody(q, key)}</div>` +
       `<ol class="step-list" aria-label="${escAttr(tr('aSeqPoints', { s: sn }))}">${q.pts.map((id, k) => ptRow(q, ptById(id), k)).join('')}</ol></li>`;
   }
@@ -1011,6 +1044,8 @@
         const q = seqById(+key.slice(1));
         if (!q) return;
         info = seqInfo(q);
+        row.style.setProperty('--seq', seqColor(q));   // the type (and so the colour) can change while typing
+        row.style.setProperty('--seq-style', seqDash(q) > 0 ? 'dashed' : 'solid');
         const m = massFlow(q), mf = body && body.querySelector('[data-out="mflow"]');
         if (mf) mf.textContent = isFinite(m) ? tr('massFlowInfo', { m: fmt(m, 4), mh: fmt(m * 3600, 0) }) : tr('noFlowInfo');
       } else {
@@ -1236,6 +1271,7 @@
       S.mixUnit = el.value;
     } else if (f === 'funit') { changeUnits({ flow: el.value }); focusRow(key, '[data-f="funit"]'); return; }
     else if (f === 'fref') q.flow.ref = +el.value;
+    else if (f === 'stype') q.type = el.value;
     else if (f === 'rhmax') { q.rhMax = +el.value / 100; S.coilRhMax = q.rhMax; }
     else if (f === 'copy') { const src = ptById(+el.value); if (src) { pt.t = src.t; pt.W = src.W; } }
     else return;
@@ -1691,6 +1727,7 @@
       const m = massFlow(sq);
       lines.push('');
       lines.push(q(seqName(sq)));
+      meta(tr('seqTypeLbl'), q(seqTypeName(sq)));
       if (sq.flow.val > 0) meta(tr('airflowTitle'), `${num(U.to('flow', sq.flow.val), U.decimals('flow'))}${sep}${q(U.sym('flow'))}`);
       if (isFinite(m)) meta(tr('csvMassFlow'), `${num(m, 4)}${sep}${q('kg/s')}`);
       lines.push([q(tr('process')), q(tr('kindCol')), q(`Δt [${U.sym('temp')}]`), q(`Δx [${U.sym('hum')}]`), q(`Δh [${U.sym('enth')}]`),

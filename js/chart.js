@@ -586,7 +586,7 @@
     const mixes = opts.mixes || [];   // [{a, b, m, color}]: streams a and b flow into mixture m (point indices)
     const colors = [...new Set(segs.map(sg => sg.color).concat(mixes.map(mx => mx.color)))];
     const dashOf = k => (Number.isInteger(k) ? SEQ_DASH[k % SEQ_DASH.length] : '');
-    for (const sq of opts.seqLegend || []) if (segs.some(sg => sg.seq === sq.seq)) leg.push(['seq', `${tr('cSeq')}: ${sq.name}`, sq.color, dashOf(sq.seq)]);
+    for (const sq of opts.seqLegend || []) if (segs.some(sg => sg.seq === sq.seq)) leg.push(['seq', `${tr('cSeq')}: ${sq.name}`, sq.color, dashOf(Number.isInteger(sq.dash) ? sq.dash : sq.seq)]);
     if (pts.some(pt => !pt.deco)) leg.push(['pt', tr('cPoint')]);
     if (dirRays.length) leg.push(['dir', tr('cDirRay')]);
     if (segs.some(sg => sg.adp)) leg.push(['adp', tr('cAdp')]);
@@ -649,7 +649,7 @@
       segPix.push(sc.slice());
       shortenEnd(sc, 8);   // the arrow stops at the point's circle
       if (sc.length < 2) continue;
-      const dash = dashOf(sg.seq);
+      const dash = dashOf(Number.isInteger(sg.dash) ? sg.dash : sg.seq);
       g.push(`<path class="proc" stroke="${sg.color}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" marker-end="url(#${idp}arrow-${colors.indexOf(sg.color)})" d="${pathOf(sc)}"/>`);
     }
     // mixing: dashed arrows from both streams to the mixture (a straight line in h–x)
