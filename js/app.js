@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.4.1';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.5.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -922,6 +922,7 @@
     const flow = q.flow.val > 0 ? `${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}` : tr('noFlowShort');
     return { title: `<b>${esc(seqName(q))}</b>`, sub: esc(`${seqTypeName(q)} · ${tr('stepsCount')}: ${q.pts.length - 1} · ${flow}`), err: false };
   }
+  const COPY_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3.5 10.5h-1v-8h8v1"/></svg>';
   /** Icon button: action, glyph, tooltip, accessible name. */
   const ib = (act, glyph, title, aria, cls, off) =>
     `<button type="button" class="icon${cls ? ' ' + cls : ''}" data-act="${act}" title="${escAttr(title)}" aria-label="${escAttr(aria)}"${off ? ' disabled' : ''}>${glyph}</button>`;
@@ -1023,7 +1024,7 @@
       return `<li class="seq-row egg" data-seq="${q.id}" data-row="${key}" style="--seq:#5d5448"><div class="row-head"><span class="row-title"><span class="row-t"><b>${esc(sn)}</b></span></span>` +
         `<span class="row-btns">${ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger')}</span></div></li>`;
     }
-    const btns = ib('add-step', '+', tr('addStepTitle'), tr('aAddStep', { s: sn })) + ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger');
+    const btns = ib('add-step', '+', tr('addStepTitle'), tr('aAddStep', { s: sn })) + ib('copy-seq', COPY_ICON, tr('copySeqBtn'), tr('aCopySeq', { s: sn })) + ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger');
     return `<li class="seq-row" data-seq="${q.id}" data-row="${key}" style="--seq:${seqColor(q)};--seq-style:${seqDash(q) > 0 ? 'dashed' : 'solid'}">` + rowHead(key, seqInfo(q), btns, sn) +
       `<div class="row-body" id="body-${key}"${open.has(key) ? '' : ' hidden'}>${seqBody(q, key)}</div>` +
       `<ol class="step-list" aria-label="${escAttr(tr('aSeqPoints', { s: sn }))}">${q.pts.map((id, k) => ptRow(q, ptById(id), k)).join('')}</ol></li>`;
@@ -1159,6 +1160,37 @@
     refresh();
     focusRow('p' + pt.id, '[data-f="va"]');
   }
+  /** Copy sequence q with all its points (and the own second streams of its mixing steps) to a new sequence at the end. */
+  function copySequence(q) {
+    const map = new Map(), copies = [];
+    const dup = id => {
+      const src = ptById(id), c = JSON.parse(JSON.stringify(src));
+      c.id = S.nextId++;
+      map.set(id, c.id);
+      copies.push(c);
+      return c;
+    };
+    for (const id of q.pts) { const a = ownAux(ptById(id)); if (a) dup(a.id); dup(id); }
+    for (const c of copies) {
+      if (c.aux) c.aux = map.get(c.aux);
+      if (c.step) c.step.from = map.get(c.step.from);
+      if (c.mix) { c.mix.a = map.get(c.mix.a); if (map.has(c.mix.b)) c.mix.b = map.get(c.mix.b); }   // a stream of another sequence stays shared
+    }
+    S.points.push(...copies);
+    const n = newSeq(q.pts.map(id => map.get(id)), q.rhMax);
+    n.flow = JSON.parse(JSON.stringify(q.flow));
+    n.type = q.type;
+    if (q.name) {
+      const used = new Set(S.seqs.map(x => x.name));
+      n.name = tr('copyName', { s: q.name });
+      for (let k = 2; used.has(n.name); k++) n.name = tr('copyNameN', { s: q.name, n: k });
+    }
+    const w = restructured();
+    open.add('s' + n.id);
+    msg('seq-msg', [tr('msgSeqCopied', { s: seqName(q), c: seqName(n) })].concat(w).join(' '), !w.length);
+    refresh();
+    focusRow('s' + n.id);
+  }
   /** Add a process step after position k of sequence q. */
   function addStep(q, k) {
     const prev = ptById(q.pts[k]);
@@ -1180,6 +1212,7 @@
     if (!q) return;
     if (act === 'add-step') { addStep(q, q.pts.length - 1); return; }
     if (act === 'add-after') { addStep(q, +row.dataset.k); return; }
+    if (act === 'copy-seq') { copySequence(q); return; }
     if (act === 'del-seq') {
       if (!confirmClick(btn, tr('delArmed'), '✕', tr('aDelSeqConfirm', { s: seqName(q) }))) return;
       const sn = seqName(q), i = S.seqs.indexOf(q);

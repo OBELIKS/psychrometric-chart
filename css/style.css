@@ -196,7 +196,7 @@ section.fold > details > :last-child { margin-bottom: 12px; }
   #print-view.pv-has-co .pv-kv { margin-left: auto; }
   #print-view .pv-kv th, #print-view .pv-kv td { border: 0; padding: 0 0 0 3mm; text-align: left; font-weight: 400; }
   #print-view .pv-kv th { color: #555; padding-left: 0; }
-  #print-view .pv-head + .pv-chart svg { max-height: 168mm; }
+  #print-view .pv-head + .pv-chart svg { max-height: 160mm; }
   #print-view.pv-has-co .pv-head + .pv-chart svg { max-height: 150mm; }
   #print-view.pv-portrait.pv-has-co .pv-chart svg { max-height: 116mm; }
   #print-view h1 { font-size: 14pt; margin: 0; }
