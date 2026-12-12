@@ -7,8 +7,9 @@
   const Chart = window.PsyChart;
   const I18n = window.I18n;
   const tr = I18n.tr;
-  const STORE_KEY = 'psychro-chart-v1';
-  const VERSION = '1.1.0';   // keep equal to "version" in package.json (checked by the tests)
+  const STORE_KEY = 'psychro-chart-v2';
+  const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
+  const VERSION = '1.2.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -36,7 +37,6 @@
     },
     points: [],
     seqs: [],
-    activeSeq: 0,
     nextId: 1,
     nextSeqId: 2,
     connect: true,
@@ -52,22 +52,9 @@
   let U = new Units(S.units);
   I18n.lang = S.lang;
   let mapping = null;
-  let editIdx = -1;
-  let editKind = '';   // 'point' (start form) or 'step' (process step form)
-  let stepFromTouched = false;
-  /** Targets the user typed, per process (SI), kept while switching between the process buttons until a step is added. */
-  let stepMem = {};
-  let typed = false;   // the target in the step form was typed or chosen by the user (else it is a suggestion)
-  let curType = 'cool';
-  const stepType = () => { const r = document.querySelector('input[name="step-type"]:checked'); return r ? r.value : 'cool'; };
-  function setStepType(v) {
-    const r = document.querySelector(`input[name="step-type"][value="${v}"]`);
-    if (r) r.checked = true;
-    curType = v;
-  }
 
   function load() {
-    try { return normalize(JSON.parse(localStorage.getItem(STORE_KEY) || 'null')); } catch (e) { return normalize(null); }
+    try { return normalize(JSON.parse(localStorage.getItem(STORE_KEY) || localStorage.getItem(OLD_KEY) || 'null')); } catch (e) { return normalize(null); }
   }
   /** A complete, valid state from saved data (local storage or a project file), migrating older formats. */
   function normalize(s) {
@@ -103,8 +90,12 @@
             rhMax: firstCoolRh(d.points, d.points.map(q => q.id), validRh(s.coilRhMax) ? s.coilRhMax : 1) }];
         }
         d.nextSeqId = Math.max(s.nextSeqId || 0, ...d.seqs.map(q => q.id + 1));
-        if (d.activeSeq !== 0 && !d.seqs.some(q => q.id === d.activeSeq)) d.activeSeq = d.seqs.length ? d.seqs[0].id : 0;
         delete d.flow;
+        delete d.activeSeq;
+        // properties entered for a state: two different ones of t, φ, x, h, t_wb, t_dp
+        const KEYS = ['t', 'RH', 'W', 'h', 'twb', 'tdp'];
+        d.points.forEach(q => { if (!(Array.isArray(q.keys) && q.keys.length === 2 && q.keys.every(k => KEYS.includes(k)) && q.keys[0] !== q.keys[1])) delete q.keys; });
+        restructure(d);
       }
     } catch (e) { /* ignore corrupt storage */ }
     // settings from a file can be anything: fall back to defaults where they are not valid
@@ -164,11 +155,10 @@
   /** Replace the project with a remembered state, keeping the view preferences. */
   function restoreState(k) {
     const keep = { lang: S.lang, chart: S.chart, numFmt: S.numFmt, printWhat: S.printWhat };
-    endEdit(true);
     hist.restoring = true;
     S = normalize(Object.assign(JSON.parse(k), keep));
     U = new Units(S.units);
-    stepFromTouched = false;
+    recalcAll();
     applyLanguage();
     refresh();
     hist.restoring = false;
@@ -253,14 +243,12 @@
   const seqById = id => S.seqs.find(q => q.id === id);
   const seqName = q => q.name || tr('seqDefault', { n: S.seqs.indexOf(q) + 1 });
   const seqColor = q => Chart.SEQ_COLORS[S.seqs.indexOf(q) % Chart.SEQ_COLORS.length];
-  const pointOptions = () => S.points.map((_, i) => `<option value="${S.points[i].id}">${esc(tr('point'))} ${esc(name(i))}</option>`).join('');
 
   function newSeq(pts, rhMax) {
     const q = { id: S.nextSeqId++, name: '', pts: pts || [], flow: newFlow(), rhMax: validRh(rhMax) ? rhMax : S.coilRhMax };
     q.flow.kind = U.def('flow').kind;
     if (q.flow.kind === 'mass') q.flow.val = q.flow.val / 0.83;
     S.seqs.push(q);
-    S.activeSeq = q.id;
     return q;
   }
 
@@ -275,7 +263,7 @@
         // a cooling step is drawn under its sequence's max. φ, every other line under saturation
         const st = S.points[b].step;
         const own = st && st.type === 'cool' && st.from === q.pts[k - 1];
-        const rhLim = own && !isAdpKey(st.key) && validRh(st.rhMax) ? st.rhMax : 1;
+        const rhLim = own && !isAdpKey(st.key) ? seqRh(q) : 1;
         // a coil given by its ADP: draw the coil line on to the ADP
         const adp = own && isAdpKey(st.key) && isFinite(st.adp) ? { t: st.adp, W: P.wsat(st.adp, pressure()) } : null;
         out.push({ a, b, color: c, rhLim, adp, seq: S.seqs.indexOf(q) });
@@ -319,7 +307,6 @@
     mapping = Chart.render(svg, chartOpts(S.chart));
     svg.setAttribute('aria-label', tr(S.chart === 'hx' ? 'cHx' : 'cPsy'));
     svg.classList.toggle('click-add', S.clickAdd);
-    previewShow();
     kbShow();
   }
 
@@ -330,54 +317,34 @@
       ['t', 't', 'temp'], ['φ', 'RH', null], ['x', 'W', 'hum'], ['h', 'h', 'enth'],
       ['t<sub>wb</sub>', 'twb', 'temp'], ['t<sub>dp</sub>', 'tdp', 'temp'], ['v', 'v', 'vol'], ['ρ', 'rho', 'dens'], ['p<sub>w</sub>', 'pw', 'press'],
     ];
-    head.innerHTML = `<tr><th>#</th><th>${esc(tr('name'))}</th>` +
-      cols.map(([n, , q]) => `<th>${n} [${q ? U.sym(q) : '%'}]</th>`).join('') + `<th><span class="sr-only">${esc(tr('actions'))}</span></th></tr>`;
+    head.innerHTML = `<tr><th>#</th><th>${esc(tr('name'))}</th><th>${esc(tr('tblSeqCol'))}</th>` +
+      cols.map(([n, , q]) => `<th>${n} [${q ? U.sym(q) : '%'}]</th>`).join('') + '</tr>';
     body.innerHTML = S.points.map((pt, i) => {
+      if (pt.deco) return '';
       const s = P.state(pt.t, pt.W, p);
       const c = Chart.POINT_COLORS[i % Chart.POINT_COLORS.length];
-      const cells = cols.map(([, k, q]) => `<td>${q ? fmt(U.to(q, s[k]), U.decimals(q)) : fmt(s.RH * 100, 1)}</td>`).join('');
-      return `<tr data-idx="${i}" class="${i === editIdx ? 'editing' : ''}"><td><span class="swatch" style="background:${c}"></span>${i + 1}</td>` +
-        `<td><input class="name" type="text" value="${escAttr(pt.name || '')}" placeholder="${i + 1}" aria-label="${escAttr(tr('aPtName', { n: i + 1 }))}"></td>${cells}` +
-        `<td class="actions"><button class="small" data-act="edit">${esc(tr('edit'))}</button> ` +
-        `<button class="small danger" data-act="del" title="${escAttr(tr('del'))}" aria-label="${escAttr(tr('aDelPt', { n: name(i) }))}">✕</button></td></tr>`;
+      const q = seqOfPoint(pt.id);
+      const cells = cols.map(([, k, qq]) => `<td>${qq ? fmt(U.to(qq, s[k]), U.decimals(qq)) : fmt(s.RH * 100, 1)}</td>`).join('');
+      return `<tr data-idx="${i}"${ptErr.has(pt.id) ? ' class="stale"' : ''}><td><button type="button" class="small link" data-act="open" title="${escAttr(tr('openPt'))}" aria-label="${escAttr(tr('aOpenPt', { n: name(i) }))}">` +
+        `<span class="swatch" style="background:${c}"></span>${esc(name(i))}</button></td>` +
+        `<td>${ptErr.has(pt.id) ? `<span class="warn" title="${escAttr(ptErr.get(pt.id))}">⚠ ${esc(tr('notCalc'))}</span> ` : ''}${esc(pt.name || '')}</td>` +
+        `<td>${q ? esc(seqName(q)) + (pt.aux ? ' – ' + esc(tr('mixStreamShort')) : '') : ''}</td>${cells}</tr>`;
     }).join('');
-    $('no-points').hidden = S.points.length > 0;
-    renderSequences();
-    renderSelects();
-    buildRhMaxSelect();
+    $('no-points').hidden = S.points.some(pt => !pt.deco);
+    renderResults();
   }
 
-  function renderSequences() {
-    const flowUnits = Object.keys(QUANTITIES.flow.units).map(u => `<option${u === S.units.flow ? ' selected' : ''}>${u}</option>`).join('');
-    $('seq-wrap').innerHTML = S.seqs.map(q => {
-      const active = q.id === S.activeSeq;
+  /** Results under the chart: per sequence its air flow and the process table (read only; edited in the side list). */
+  function renderResults() {
+    $('seq-wrap').innerHTML = S.seqs.filter(q => !q.egg).map(q => {
       const m = massFlow(q);
-      const chips = q.pts.map((id, k) => `${k ? '<span>→</span>' : ''}<span class="chip">${esc(nameById(id))}` +
-        `<button data-act="rm-pt" data-k="${k}" title="${escAttr(tr('seqRemovePt'))}" aria-label="${escAttr(tr('aRmPt', { n: nameById(id), s: seqName(q) }))}">×</button></span>`).join('');
-      const refOpts = q.pts.map((id, k) => `<option value="${k}"${k === Math.min(q.flow.ref, q.pts.length - 1) ? ' selected' : ''}>${esc(nameById(id))}</option>`).join('');
-      const flowTxt = q.flow.val > 0 ? fmtInput(U.to('flow', q.flow.val), U.decimals('flow')) : '';
-      return `<div class="seq-block${active ? ' active' : ''}" data-seq="${q.id}" style="--seq:${seqColor(q)}">
-        <h2 class="sr-only">${esc(seqName(q))}</h2>
-        <div class="seq-head">
-          <input class="seq-name" type="text" value="${escAttr(q.name)}" placeholder="${escAttr(seqName(q))}" aria-label="${escAttr(tr('aSeqName', { s: seqName(q) }))}">
-          ${active ? `<strong class="hint active-slot">${esc(tr('activeSeq'))}</strong>` : `<button class="small active-slot" data-act="activate">${esc(tr('makeActive'))}</button>`}
-          <span class="spacer"></span>
-          <button class="small danger" data-act="del-seq" title="${escAttr(tr('delSeqTitle'))}">${esc(tr('delSeq'))}</button>
-        </div>
-        <div class="seq-head seq-settings">
-          <span class="flow" title="${escAttr(tr('airflowHint'))}">${esc(tr('airflowTitle'))}
-            <input class="flow-val" type="text" inputmode="decimal" value="${flowTxt}" aria-label="${escAttr(tr('aFlowVal', { s: seqName(q) }))}">
-            <select class="flow-unit" aria-label="${escAttr(tr('aFlowUnit'))}">${flowUnits}</select>
-            ${q.flow.kind === 'vol' && q.pts.length ? `${esc(tr('flowAt'))} <select class="flow-ref" aria-label="${escAttr(tr('aFlowRef'))}">${refOpts}</select>` : ''}
-          </span>
-          <span class="hint">${isFinite(m) ? esc(tr('massFlowInfo', { m: fmt(m, 4), mh: fmt(m * 3600, 0) })) : esc(tr('noFlowInfo'))}</span>
-          <label class="seq-rh" title="${escAttr(tr('seqRhMaxTitle'))}">${esc(tr('seqRhMax'))}
-            <select class="seq-rhmax">${rhMaxOptions(seqRh(q), true)}</select></label>
-        </div>
-        <div class="chain">${chips || `<span class="hint">${esc(tr('seqEmpty'))}</span>`}
-          <select class="add-pt" aria-label="${escAttr(tr('aAddPt', { s: seqName(q) }))}"><option value="">${esc(tr('seqAddPoint'))}</option>${pointOptions()}</select></div>
-        ${q.pts.length > 1 && !q.egg ? processTable(q, m) : ''}
-      </div>`;
+      const info = [];
+      if (q.flow.val > 0) info.push(`${tr('airflowTitle')} ${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}`);
+      info.push(isFinite(m) ? tr('massFlowInfo', { m: fmt(m, 4), mh: fmt(m * 3600, 0) }) : tr('noFlowInfo'));
+      info.push(`${tr('seqRhMax')} ${fmt(seqRh(q) * 100, 0)} %`);
+      // the table can be wider than the box: the box scrolls and so must be reachable by keyboard
+      return `<div class="seq-block" style="--seq:${seqColor(q)}" role="region" tabindex="0" aria-label="${escAttr(seqName(q))}"><h2 class="seq-title">${esc(seqName(q))}</h2><p class="hint">${esc(info.join(' · '))}</p>` +
+        (q.pts.length > 1 ? processTable(q, m) : `<p class="hint">${esc(tr('seqNoSteps'))}</p>`) + '</div>';
     }).join('');
   }
 
@@ -393,13 +360,13 @@
     const pu = U.sym('power'), pd = U.decimals('power');
     const pairs = [];
     for (let k = 1; k < q.pts.length; k++) pairs.push([S.points[idxOf(q.pts[k - 1])], S.points[idxOf(q.pts[k])]]);
-    const hasCoil = pairs.some(([a, b]) => P.classify(a, b) === 'coolDehum');
+    const hasCoil = pairs.some(([a, b]) => !b.mix && P.classify(a, b) === 'coolDehum');
     let html = `<table><caption class="sr-only">${esc(tr('tblProcess', { s: seqName(q) }))}</caption><thead><tr><th>${esc(tr('process'))}</th><th>${esc(tr('kindCol'))}</th><th>Δt [${U.sym('temp')}]</th><th>Δx [${U.sym('hum')}]</th><th>Δh [${U.sym('enth')}]</th>` +
       `<th title="${escAttr(tr('shrTitle'))}">SHR</th><th title="${escAttr(tr('ratioTitle'))}">Δh/Δx [${U.sym('enth')}]</th>` +
       (hasCoil ? `<th title="${escAttr(tr('adpTitle'))}">ADP [${U.sym('temp')}]</th><th title="${escAttr(tr('bfTitle'))}">BF</th>` : '') +
       (hasFlow ? `<th title="${escAttr(tr('qTitle'))}">${esc(tr('qTot'))} [${pu}]</th><th>${esc(tr('qSens'))} [${pu}]</th>` +
         `<th>${esc(tr('qLat'))} [${pu}]</th><th title="${escAttr(tr('qTitle'))}">${esc(tr('water'))} [${U.sym('water')}]</th>` : '') + '</tr></thead><tbody>';
-    const row = (label, kind, dt, dW, dh, dhs, cls, coil) => {
+    const row = (label, kind, dt, dW, dh, dhs, cls, coil, noQ) => {
       const shr = Math.abs(dh) > 1e-9 ? dhs / dh : NaN;
       const ratio = Math.abs(dW) > 1e-9 ? dh / dW : NaN;
       let r = `<tr class="${cls || ''}"><td>${label}</td><td class="kind">${kind}</td>` +
@@ -407,87 +374,38 @@
         `<td>${fmt(U.toDelta('enth', dh), U.decimals('enth'))}</td><td>${fmt(shr, 2)}</td>` +
         `<td>${isFinite(ratio) ? fmt(U.toDelta('enth', ratio), 0) : (Math.abs(dh) > 1e-9 ? (dh > 0 ? '+∞' : '−∞') : '–')}</td>` +
         (hasCoil ? coil || '<td></td><td></td>' : '');
-      if (hasFlow) {
-        r += `<td>${fmt(U.to('power', m * dh), pd)}</td><td>${fmt(U.to('power', m * dhs), pd)}</td>` +
-          `<td>${fmt(U.to('power', m * (dh - dhs)), pd)}</td><td>${fmt(U.to('water', m * dW), U.decimals('water'))}</td>`;
+      if (hasFlow && noQ) r += '<td>–</td><td>–</td><td>–</td><td>–</td>';
+      else if (hasFlow) {
+        const [qh, qs, qw] = cls === 'total' ? [qDh, qDhs, qDW] : [dh, dhs, dW];
+        r += `<td>${fmt(U.to('power', m * qh), pd)}</td><td>${fmt(U.to('power', m * qs), pd)}</td>` +
+          `<td>${fmt(U.to('power', m * (qh - qs)), pd)}</td><td>${fmt(U.to('water', m * qw), U.decimals('water'))}</td>`;
       }
       return r + '</tr>';
     };
-    let sDt = 0, sDW = 0, sDh = 0, sDhs = 0, n = 0;
+    // mixing is adiabatic: no heat or water flow (the totals of Q are those of the other steps)
+    let sDt = 0, sDW = 0, sDh = 0, sDhs = 0, n = 0, qDh = 0, qDhs = 0, qDW = 0;
     for (let k = 1; k < q.pts.length; k++) {
       const [a, b] = pairs[k - 1];
       const dt = b.t - a.t, dW = b.W - a.W;
       const dh = P.enthalpy(b.t, b.W) - P.enthalpy(a.t, a.W);
       const dhs = (1.006 + 1.86 * (a.W + b.W) / 2) * dt;
+      const mixing = !!b.mix;
       sDt += dt; sDW += dW; sDh += dh; sDhs += dhs; n++;
-      html += row(`${esc(nameById(q.pts[k - 1]))} → ${esc(nameById(q.pts[k]))}`, esc(tr('k_' + P.classify(a, b))), dt, dW, dh, dhs, '', hasCoil ? adpCells(a, b) : '');
+      if (!mixing) { qDh += dh; qDhs += dhs; qDW += dW; }
+      const bad = ptErr.has(b.id) ? `<span class="warn" title="${escAttr(ptErr.get(b.id))}">⚠ </span>` : '';
+      html += row(`${bad}${esc(nameById(q.pts[k - 1]))} → ${esc(nameById(q.pts[k]))}`, esc(mixing ? tr('btnMix') : tr('k_' + P.classify(a, b))), dt, dW, dh, dhs, '',
+        hasCoil && !mixing ? adpCells(a, b) : '', mixing);
     }
     if (n > 1) html += row(esc(tr('total')), '', sDt, sDW, sDh, sDhs, 'total');
     // the energy balance convention, visible on screen and in the printout
     return html + '</tbody></table>' + (hasFlow ? `<p class="hint q-note">${esc(tr('qNote'))}</p>` : '');
   }
 
-  function renderSelects() {
-    const opts = pointOptions();
-    for (const [id, def] of [['mix-a', 0], ['mix-b', 1]]) {
-      const sel = $(id);
-      const prev = sel.value;
-      sel.innerHTML = opts;
-      if (prev !== '' && idxOf(+prev) >= 0) sel.value = prev;
-      else if (S.points.length > def) sel.value = String(S.points[def].id);
-    }
-    // never default both streams to the same point
-    if (S.points.length > 1 && $('mix-a').value === $('mix-b').value) {
-      $('mix-b').value = String(S.points[$('mix-a').value === String(S.points[0].id) ? 1 : 0].id);
-    }
-    if (!seqById(S.activeSeq) && S.seqs.length) S.activeSeq = S.seqs[S.seqs.length - 1].id;
-    buildFromSelect();
-  }
-
-  /** Sequences that have a last point to continue from. */
-  const seqEnds = () => S.seqs.filter(q => !q.egg && q.pts.length && idxOf(q.pts[q.pts.length - 1]) >= 0);
-  /**
-   * "Continue from": the end of every sequence (value s<id>), then any point to start a new sequence from (p<id>).
-   * While a step is being edited: just the points (its recipe's start point).
-   */
-  function buildFromSelect() {
-    const sf = $('step-from'), prev = sf.value;
-    const editing = editKind === 'step';
-    $('step-from-label').textContent = tr(editing ? 'stepFrom' : 'stepCont');
-    const pts = S.points.filter(pt => !pt.deco);
-    let html;
-    if (editing) html = pts.map(pt => `<option value="p${pt.id}">${esc(tr('point'))} ${esc(nameById(pt.id))}</option>`).join('');
-    else {
-      html = seqEnds().map(q => `<option value="s${q.id}">${esc(tr('contSeq', { s: seqName(q), p: nameById(q.pts[q.pts.length - 1]) }))}</option>`).join('');
-      if (pts.length) html += `<optgroup label="${escAttr(tr('contNewGroup'))}">` +
-        pts.map(pt => `<option value="p${pt.id}">${esc(tr('contNew', { p: nameById(pt.id) }))}</option>`).join('') + '</optgroup>';
-    }
-    sf.innerHTML = html || `<option value="">${esc(tr('contNone'))}</option>`;
-    const has = v => [...sf.options].some(o => o.value === v);
-    if (stepFromTouched && has(prev)) sf.value = prev;
-    else if (!editing) {
-      // default: continue the active sequence
-      const act = seqById(S.activeSeq);
-      sf.value = act && has('s' + act.id) ? 's' + act.id : sf.options[0].value;
-      stepFromTouched = false;
-    }
-  }
-  /** The chosen start of the next step: {q: sequence it continues or null for a new one, fromId}. */
-  function readFrom() {
-    const v = $('step-from').value || '';
-    if (v[0] === 's') {
-      const q = seqById(+v.slice(1));
-      if (q && q.pts.length) return { q, fromId: q.pts[q.pts.length - 1] };
-    }
-    if (v[0] === 'p') return { q: null, fromId: +v.slice(1) };
-    return { q: null, fromId: NaN };
-  }
-
   function refresh() {
     renderChart();
     renderTables();
+    renderList();
     save();
-    updatePreview();
   }
 
   /* ---------- language ---------- */
@@ -498,8 +416,6 @@
     I18n.apply(document);
     $('lang').value = S.lang;
     buildUnitSelects();
-    buildPropSelects(true);
-    buildStepKeys(true);
     syncControls();
     $('app-foot').textContent = `${tr('appTitle')} · ${tr('footVersion', { v: VERSION })} · ${tr('lblMethod')}: ${tr('method')}`;
   }
@@ -516,7 +432,7 @@
   }
   const PROJECT_APP = 'psychrometric-chart';
   function exportProject() {
-    const data = { app: PROJECT_APP, format: 1, saved: new Date().toISOString(), project: S };
+    const data = { app: PROJECT_APP, format: 2, saved: new Date().toISOString(), project: S };
     download(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), fileSlug('psychrometric-project') + '.json');
     msg('proj-msg', tr('projExported'), true);
   }
@@ -529,14 +445,13 @@
       if (!src || typeof src !== 'object' || !Array.isArray(src.points)) throw new Error('format');
     } catch (e) { msg('proj-msg', tr('projBadFile', { f: fileName })); return; }
     const lang = S.lang;
-    endEdit(true);
     S = normalize(src);
     S.lang = lang;
     if (!S.project) S.project = fileName.replace(/\.json$/i, '');
     U = new Units(S.units);
-    stepFromTouched = false;
     S.seqs.forEach(q => { q.flow.kind = U.def('flow').kind; });
-    if (S.seqs.map(syncSeqRh).some(Boolean)) recalcAll(true);
+    recalcAll();
+    open.clear();
     applyLanguage();
     refresh();
     msg('proj-msg', tr('projImported', { n: S.points.length, s: S.seqs.length }), true);
@@ -599,8 +514,6 @@
   }
 
   function changeUnits(newSel) {
-    const formSI = readFormSI();
-    const stepSI = readStepSI();
     S.units = Object.assign({}, S.units, newSel);
     U = new Units(S.units);
     const newKind = U.def('flow').kind;
@@ -614,48 +527,13 @@
       q.flow.kind = newKind;
     }
     buildUnitSelects();
-    writeFormSI(formSI);
-    writeStepSI(stepSI);
     syncControls();
     refresh();
-  }
-
-  /* ---------- controls: add point form ---------- */
-  function buildPropSelects(keep) {
-    for (const [id, def] of [['in-a-key', 't'], ['in-b-key', 'RH']]) {
-      const cur = keep && $(id).value ? $(id).value : def;
-      $(id).innerHTML = Object.entries(PROPS).map(([k, d]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(tr(d.lk))}</option>`).join('');
-    }
-  }
-  function updateFormUnits() {
-    $('in-a-unit').textContent = unitOf($('in-a-key').value);
-    $('in-b-unit').textContent = unitOf($('in-b-key').value);
-  }
-  function readFormSI() {
-    const r = {};
-    for (const s of ['a', 'b']) {
-      const k = $(`in-${s}-key`).value, v = parseNum($(`in-${s}-val`).value);
-      r[s] = { k, v: isFinite(v) ? fromDisp(k, v) : NaN };
-    }
-    return r;
-  }
-  function writeFormSI(r) {
-    for (const s of ['a', 'b']) {
-      if (isFinite(r[s].v)) $(`in-${s}-val`).value = fmtInput(toDisp(r[s].k, r[s].v), decOf(r[s].k));
-    }
-    updateFormUnits();
-  }
-
-  function solveFromForm() {
-    const r = readFormSI();
-    if (!isFinite(r.a.v) || !isFinite(r.b.v)) throw Object.assign(new Error('numbers'), { code: 'errNumbers' });
-    return P.solve(r.a.k, r.a.v, r.b.k, r.b.v, pressure());
   }
 
   let projMsgTimer = 0;
   /** Fields that a message of each section is about (marked invalid when it is an error). */
   const MSG_FIELDS = {
-    'add-msg': ['in-a-val', 'in-b-val'], 'step-msg': ['step-val', 'step-adp', 'step-tref'], 'mix-msg': ['mix-ma', 'mix-mb'],
     'p-msg': ['p-val'], 'range-msg': ['r-tmin', 'r-tmax', 'r-wmax'],
   };
   const NO_FOCUS = { 'p-msg': 1, 'range-msg': 1 };   // these fire on "change" (leaving the field): never pull focus back
@@ -689,14 +567,129 @@
     if (id === 'proj-msg') { clearTimeout(projMsgTimer); projMsgTimer = setTimeout(() => { el.textContent = ''; }, 6000); }
   }
 
-  /** Add a point. With startSeq it becomes the start of a new (active) sequence. Returns the new point. */
-  function addPoint(t, W, nm, startSeq) {
+  /* ---------- points, sequences and steps ----------
+   * Every point belongs to one sequence. A sequence starts with a state (its start point); each further point is a
+   * process step from the point before it (pt.step), a mixing step with a second air stream (pt.mix), or a fixed state
+   * (neither). The second stream of a mixing step is a point of another sequence or the step's own point (pt.aux = id
+   * of the mixing point). Start and fixed points remember which two properties were entered (pt.keys).
+   */
+  const ptById = id => S.points[idxOf(id)];
+  /** Add a point (the caller puts it into a sequence). */
+  function addPoint(t, W, nm) {
     const pt = { id: S.nextId++, name: nm || '', t, W };
     S.points.push(pt);
-    if (startSeq) newSeq([pt.id]);
     return pt;
   }
-  const startedMsg = () => tr('msgSeqStarted', { n: S.points.length, s: seqName(seqById(S.activeSeq)) });
+  /** Kind of a point in its sequence: its process type, 'mix', or 'state' (start point or fixed state). */
+  const kindOf = pt => (pt.mix ? 'mix' : pt.step ? pt.step.type : 'state');
+  /** The mixing point a point belongs to as its own second stream, or null. */
+  const auxOwner = pt => (pt && pt.aux ? ptById(pt.aux) || null : null);
+  /** The own second stream of a mixing point, or null. */
+  const ownAux = pt => { const b = pt && pt.mix ? ptById(pt.mix.b) : null; return b && b.aux === pt.id ? b : null; };
+
+  /* ---------- structure (works on any state object, also while loading) ---------- */
+  /** Points in sequence order (a mixing step's own stream just before it), menhir stones last; unused points are dropped. */
+  function orderPoints(st) {
+    const byId = new Map(st.points.map(p => [p.id, p]));
+    const out = [], seen = new Set();
+    const push = p => { if (p && !seen.has(p.id)) { seen.add(p.id); out.push(p); } };
+    for (const q of st.seqs) {
+      if (q.egg) continue;
+      for (const id of q.pts) {
+        const p = byId.get(id);
+        if (p && p.mix) { const b = byId.get(p.mix.b); if (b && b.aux === p.id) push(b); }
+        push(p);
+      }
+    }
+    for (const q of st.seqs) if (q.egg) q.pts.forEach(id => push(byId.get(id)));
+    st.points = out;
+  }
+  /** Each step starts at the point before it; a start point has no recipe. */
+  function relink(st) {
+    const byId = new Map(st.points.map(p => [p.id, p]));
+    for (const q of st.seqs) {
+      if (q.egg) continue;
+      q.pts.forEach((id, k) => {
+        const p = byId.get(id);
+        if (!p) return;
+        if (!k) { delete p.step; delete p.mix; return; }
+        if (p.step) p.step.from = q.pts[k - 1];
+        if (p.mix) p.mix.a = q.pts[k - 1];
+      });
+    }
+  }
+  /**
+   * Make saved data fit the sequence rows (also older saves): a point used by several sequences is copied, a step that
+   * did not start at the point before it becomes a fixed state, a mixture that started a sequence starts at a copy of its
+   * first stream, a second stream that is in no sequence becomes the mixing step's own point, and any other point that is
+   * in no sequence gets a sequence of its own. Coordinates are always kept.
+   */
+  function restructure(d) {
+    const byId = new Map(d.points.map(p => [p.id, p]));
+    const out = [], taken = new Set(), auxTaken = new Set(), seqs = [];
+    let next = d.nextId;
+    const copy = src => { const c = JSON.parse(JSON.stringify(src)); c.id = next++; return c; };
+    for (const q of d.seqs) {
+      if (q.egg) {   // menhir: its decorative points only
+        q.pts = q.pts.filter(id => byId.has(id) && byId.get(id).deco);
+        q.pts.forEach(id => { if (!taken.has(id)) { taken.add(id); out.push(byId.get(id)); } });
+        if (q.pts.length) seqs.push(q);
+        continue;
+      }
+      const pts = [];
+      let prev = null;   // saved id of the point before
+      for (const id of q.pts) {
+        const src = byId.get(id);
+        if (!src || src.aux || src.deco) continue;
+        const m = src.mix;
+        if (!pts.length && m && byId.has(m.a) && m.a !== id) {
+          const s = copy(byId.get(m.a));
+          delete s.step; delete s.mix; delete s.aux; delete s.keys;
+          s.name = '';
+          out.push(s); pts.push(s.id); prev = m.a;
+        }
+        const p = taken.has(id) ? copy(src) : src;
+        taken.add(id);
+        delete p.aux;
+        if (pts.length) {
+          if (p.step && p.step.from !== prev) delete p.step;
+          if (p.mix) {
+            const x = p.mix;
+            if (x.b === prev && x.a !== prev) Object.assign(x, { a: x.b, b: x.a, va: x.vb, vb: x.va });
+            if (x.a !== prev || x.b === id) delete p.mix; else delete p.step;
+          }
+        }
+        out.push(p); pts.push(p.id);
+        prev = id;
+      }
+      q.pts = pts;
+      if (pts.length) seqs.push(q);
+    }
+    for (const p of out.slice()) {
+      if (!p.mix) continue;
+      const b = byId.get(p.mix.b);
+      if (!b || b.deco) { delete p.mix; continue; }
+      if (taken.has(b.id)) continue;   // a point of a sequence
+      const a = auxTaken.has(b.id) ? copy(b) : b;
+      auxTaken.add(b.id);
+      delete a.step; delete a.mix;
+      a.aux = p.id;
+      p.mix.b = a.id;
+      out.push(a);
+    }
+    const rh = validRh(d.coilRhMax) ? d.coilRhMax : 1;
+    for (const p of d.points) {
+      if (taken.has(p.id) || auxTaken.has(p.id) || p.deco) continue;
+      delete p.step; delete p.mix; delete p.aux;
+      out.push(p);
+      seqs.push({ id: d.nextSeqId++, name: '', pts: [p.id], flow: newFlow(), rhMax: rh });
+    }
+    d.points = out;
+    d.seqs = seqs;
+    d.nextId = next;
+    relink(d);
+    orderPoints(d);
+  }
 
   /* ---------- mixing ---------- */
   /** Dry-air mass flow [kg/s] of a mixing stream: a value in `unit`; volume flows are converted at the stream's state. */
@@ -705,185 +698,515 @@
     const si = val / u.f;   // m³/s or kg/s
     return u.kind === 'vol' ? si / P.specVolume(pt.t, pt.W, pressure()) : si;
   }
+  /** The value in `unit` of a dry-air mass flow m [kg/s] of a stream (inverse of mixMass). */
+  function mixVal(pt, m, unit) {
+    const u = QUANTITIES.flow.units[unit];
+    return (u.kind === 'vol' ? m * P.specVolume(pt.t, pt.W, pressure()) : m) * u.f;
+  }
   /** Mixture of a recipe {a, b (point ids), va, vb, unit}: {t, W, h, fog}, or null when a stream is missing. */
   function mixResult(mx) {
     const A = S.points[idxOf(mx.a)], B = S.points[idxOf(mx.b)];
     if (!A || !B) return null;
     return P.mix(A, B, mixMass(A, mx.va, mx.unit), mixMass(B, mx.vb, mx.unit), pressure());
   }
-  const usesPoint = (q, id) => (q.step && q.step.from === id) || (q.mix && (q.mix.a === id || q.mix.b === id));
 
-  /* ---------- recalculation of step points ---------- */
-  /** Recalculate all points whose step starts at point `id`, and their followers. Returns warnings. */
-  function propagate(id, warnings = [], seen = new Set()) {
-    if (seen.has(id)) return warnings;
-    seen.add(id);
-    const from = S.points[idxOf(id)];
-    for (const q of S.points) {
-      if (!q.step || q.step.from !== id) continue;
-      try {
-        const r = P.processStep(q.step.type, from, q.step.key, q.step.val, pressure(), { rhMax: q.step.rhMax, adp: q.step.adp, tRef: q.step.tRef });
-        q.t = r.t; q.W = r.W;
-      } catch (e) {
-        warnings.push(tr('warnRecalc', { n: nameById(q.id), e: errText(e) }));
-      }
-      propagate(q.id, warnings, seen);
-    }
-    // mixtures that use this point as one of their streams
-    for (const q of S.points) {
-      if (!q.mix || (q.mix.a !== id && q.mix.b !== id)) continue;
-      const r = mixResult(q.mix);
-      if (!r || r.fog) warnings.push(tr('warnMix', { n: nameById(q.id) }));
-      else { q.t = r.t; q.W = r.W; }
-      propagate(q.id, warnings, seen);
-    }
-    return warnings;
-  }
-  /** Recalculate every step point (e.g. after the pressure changed). Returns warnings. */
-  function recalcAll(quiet) {
-    const w = [];
-    for (const q of S.points.filter(x => !x.step && !x.mix)) propagate(q.id, w);
-    if (w.length && !quiet) msg('step-msg', w.join(' '));
-    return w;
-  }
-  /** The sequence a step point belongs to: the first one where it follows another point. */
-  const seqOfPoint = id => S.seqs.find(q => q.pts.indexOf(id) > 0) || S.seqs.find(q => q.pts.includes(id));
-  /** Max. φ for cooling steps added to / edited in sequence q (no sequence → the default). */
+  /* ---------- recalculation ---------- */
+  const codeErr = code => Object.assign(new Error(code), { code });
+  /** Steps that cannot be calculated: point id → error text. Such a point keeps its last state. */
+  const ptErr = new Map();
+  /** The sequence a point belongs to (an own mixing stream: the sequence of its mixing step). */
+  const seqOfPoint = id => { const o = auxOwner(ptById(id)); const k = o ? o.id : id; return S.seqs.find(q => q.pts.includes(k)); };
+  /** Max. φ for the cooling steps of sequence q (no sequence → the default). */
   const seqRh = q => (q && validRh(q.rhMax) ? q.rhMax : S.coilRhMax);
-  /** Give every cooling step of sequence q the sequence's max. φ (no recalculation). Returns true if any changed. */
-  function syncSeqRh(q) {
-    let changed = false;
-    for (const id of q.pts) {
-      const pt = S.points[idxOf(id)];
-      if (!pt || !pt.step || pt.step.type !== 'cool' || isAdpKey(pt.step.key) || seqOfPoint(id) !== q) continue;
-      if (pt.step.rhMax !== q.rhMax) { pt.step.rhMax = q.rhMax; changed = true; }
+  /** New state of a step or mixing point from the point before it in sequence q. Throws coded errors. */
+  function calcPoint(pt, prev, q) {
+    if (pt.mix) {
+      const r = mixResult(pt.mix);
+      if (!r) throw codeErr('errNumbers');
+      if (r.fog) throw codeErr('errMixFog');
+      return r;
     }
-    return changed;
+    const st = pt.step;
+    if (!isFinite(st.val)) throw codeErr('errNumbers');
+    return P.processStep(st.type, prev, st.key, st.val, pressure(), { rhMax: seqRh(q), adp: st.adp, tRef: st.tRef });
   }
-  /** Set the max. φ of sequence q, recalculate its cooling steps and everything after them. */
-  function setSeqRh(q, v) {
-    q.rhMax = v;
-    S.coilRhMax = v;
-    syncSeqRh(q);
-    const w = recalcAll(true);
-    msg('step-msg', [tr('msgRhMaxSet', { s: seqName(q), v: fmt(v * 100, Number.isInteger(Math.round(v * 1000) / 10) ? 0 : 1) })].concat(w).join(' '), !w.length);
-    refresh();
+  /** Recalculate every step and mixing point (repeated while mixtures of other sequences still change). Returns warnings. */
+  function recalcAll() {
+    for (let pass = 0; pass <= S.seqs.length; pass++) {
+      let changed = false;
+      ptErr.clear();
+      for (const q of S.seqs) {
+        if (q.egg) continue;
+        for (let k = 1; k < q.pts.length; k++) {
+          const pt = ptById(q.pts[k]), prev = ptById(q.pts[k - 1]);
+          if (!pt || !prev || !(pt.step || pt.mix)) continue;
+          try {
+            const r = calcPoint(pt, prev, q);
+            if (Math.abs(r.t - pt.t) > 1e-9 || Math.abs(r.W - pt.W) > 1e-12) { pt.t = r.t; pt.W = r.W; changed = true; }
+          } catch (e) { ptErr.set(pt.id, errText(e)); }
+        }
+      }
+      if (!changed) break;
+    }
+    return [...ptErr].map(([id, e]) => tr('warnRecalc', { n: nameById(id), e }));
   }
-  /** Ids of the points that follow `id` through step recipes (its whole downstream chain). */
-  function descendants(id, out = new Set()) {
-    for (const q of S.points) if (usesPoint(q, id) && !out.has(q.id)) { out.add(q.id); descendants(q.id, out); }
-    return out;
+  /** After a change of the structure: steps follow the point before them, points in list order, all recalculated. */
+  function restructured() {
+    relink(S);
+    orderPoints(S);
+    return recalcAll();
+  }
+  /** Remove points (a mixing step takes its own stream along). Mixing steps elsewhere that used one keep a copy of it as their own stream. */
+  function removePoints(gone) {
+    for (const id of [...gone]) { const a = ownAux(ptById(id)); if (a) gone.add(a.id); }
+    for (const pt of S.points.slice()) {
+      if (!pt.mix || gone.has(pt.id) || !gone.has(pt.mix.b)) continue;
+      const b = ptById(pt.mix.b);
+      const c = addPoint(b.t, b.W, b.name);
+      c.aux = pt.id;
+      pt.mix.b = c.id;
+    }
+    S.points = S.points.filter(p => !gone.has(p.id));
+    S.seqs.forEach(q => { q.pts = q.pts.filter(id => !gone.has(id)); });
+    S.seqs = S.seqs.filter(q => q.pts.length);
   }
 
-  function startEdit(i) {
-    const pt0 = S.points[i];
-    if (pt0.step && idxOf(pt0.step.from) >= 0) { startStepEdit(i); return; }
-    endEdit(true);
-    editIdx = i;
-    editKind = 'point';
-    const pt = S.points[i];
-    $('in-a-key').value = 't';
-    $('in-b-key').value = 'RH';
+  /** A target that works from point `from`: heating +10 K, cooling to 14 °C (5 K lower from a cool point), steam +20 % φ, adiabatic to 90 % φ. */
+  function suggestTarget(type, from) {
+    const rh = P.state(from.t, from.W, pressure()).RH;
+    if (type === 'heat') return { k: 't', v: Math.round(from.t + 10) };
+    if (type === 'cool') return { k: 't', v: from.t > 19 ? 14 : Math.round(from.t - 5) };
+    if (type === 'steam') return { k: 'RH', v: Math.min(0.95, Math.round(rh * 100 + 20) / 100) };
+    return { k: 'RH', v: rh < 0.85 ? 0.9 : 0.95 };
+  }
+  /** Give point pt (after point prev) a new process type with a suggested target. */
+  function setKind(pt, type, prev) {
+    const aux = ownAux(pt);
+    if (type !== 'mix') {
+      if (aux) S.points = S.points.filter(p => p !== aux);
+      delete pt.mix;
+    }
+    delete pt.step;
+    if (type === 'state') { pt.keys = ['t', 'RH']; return; }
+    delete pt.keys;
+    if (type === 'mix') {
+      if (pt.mix) return;
+      // the second stream: a typical extract (return) air state, 22 °C and 50 %, entered in the step
+      const b = addPoint(22, P.wFromRH(22, 0.5, pressure()), '');
+      b.aux = pt.id;
+      pt.mix = { a: prev.id, b: b.id, va: 1000, vb: 1000, unit: QUANTITIES.flow.units[S.mixUnit] ? S.mixUnit : 'm³/h' };
+      return;
+    }
+    const sg = suggestTarget(type, prev);
+    pt.step = { from: prev.id, type, key: sg.k, val: sg.v };
+  }
+
+  /* ---------- sequence list (side panel) ---------- */
+  /** Rows whose details are shown: 's<sequence id>' (sequence settings) or 'p<point id>' (start point or step). */
+  const open = new Set();
+  const PROC_TYPES = ['heat', 'cool', 'steam', 'adiabatic', 'mix', 'state'];
+  const TYPE_LABEL = { heat: 'btnHeat', cool: 'btnCool', steam: 'btnSteam', adiabatic: 'btnAdiabatic', mix: 'btnMix', state: 'btnState' };
+  const TYPE_SUB = { heat: 'subHeat', cool: 'subCool', steam: 'subSteam', adiabatic: 'subAdiabatic', mix: 'subMix', state: 'subState' };
+  const TYPE_TITLE = { heat: 'ptHeat', cool: 'ptCool', steam: 'ptSteam', adiabatic: 'ptAdiabatic', mix: 'ptMix', state: 'ptState' };
+  const KEY_SYM = { t: 't', RH: 'φ', W: 'x', adpBf: 'BF', adpT: 't', hrEff: 'η' };
+  const label = pt => name(idxOf(pt.id));
+  const badge = pt => `<span class="badge" style="--pc:${Chart.POINT_COLORS[idxOf(pt.id) % Chart.POINT_COLORS.length]}">${esc(label(pt))}</span>`;
+  const valTxt = (k, v) => { const u = unitOf(k); return fmt(toDisp(k, v), decOf(k)) + (u === '–' ? '' : ' ' + u); };
+  const fid = (key, f) => `f-${key}-${f}`;
+  const fld = (body, f) => body.querySelector(`[data-f="${f}"]`);
+  /** Short state of a point: t · φ · x. */
+  function stateSum(pt) {
     const s = P.state(pt.t, pt.W, pressure());
-    writeFormSI({ a: { k: 't', v: pt.t }, b: { k: 'RH', v: s.RH } });
-    $('pt-name').value = pt.name || '';
-    $('btn-add').hidden = true;
-    $('btn-update').hidden = false;
-    $('btn-cancel-edit').hidden = false;
-    msg('add-msg', tr('msgEditing', { n: name(i) }), true);
-    renderTables();
-    updatePreview();
-    showSection('start-section', 'in-a-val');
+    return `${fmt(U.to('temp', s.t), 1)} ${U.sym('temp')} · ${fmt(s.RH * 100, 0)} % · ${fmt(U.to('hum', s.W), U.decimals('hum'))} ${U.sym('hum')}`;
   }
-
-  /** Open a step point in the process step form with its recipe. */
-  function startStepEdit(i) {
-    endEdit(true);
-    editIdx = i;
-    editKind = 'step';
-    const pt = S.points[i], st = pt.step;
-    const q = seqOfPoint(pt.id);
-    if (q) S.activeSeq = q.id;
-    setStepType(st.type);
-    buildStepKeys(false);
-    $('step-key').value = st.key;
-    writeStepSI({ k: st.key, v: st.val, adp: st.adp, tRef: st.tRef });
-    buildRhMaxSelect();
-    $('btn-step').hidden = true;
-    $('btn-step-update').hidden = false;
-    $('btn-step-cancel').hidden = false;
-    msg('step-msg', tr('msgEditStep', { n: name(i) }), true);
-    renderTables();
-    $('step-from').value = 'p' + st.from;
-    stepFromTouched = true;
-    updatePreview();
-    showSection('step-section', 'step-val');
+  /** What a step does, e.g. "Heating · t = 22 °C". */
+  function stepText(pt) {
+    const kind = kindOf(pt);
+    if (kind === 'state') return tr('btnState');
+    if (kind === 'mix') {
+      const x = pt.mix, b = ptById(x.b);
+      return tr('descMix', { p: b ? label(b) : '?', a: fmt(x.va, x.va % 1 ? 2 : 0), b: fmt(x.vb, x.vb % 1 ? 2 : 0), u: x.unit });
+    }
+    const st = pt.step;
+    let t = `${tr(TYPE_LABEL[kind])} · ${KEY_SYM[st.key]} = ${valTxt(st.key, st.val)}`;
+    if (isAdpKey(st.key)) t += ` · ADP ${valTxt('adpT', st.adp)}`;
+    if (st.key === 'hrEff') t += ` · ${tr('stepTref')} ${valTxt('adpT', st.tRef)}`;
+    return t;
   }
+  /** Title and second line of a point row. */
+  function ptInfo(pt, k) {
+    const err = ptErr.get(pt.id);
+    return {
+      title: `${badge(pt)} <b>${esc(k ? stepText(pt) : tr('startLbl'))}</b>` + (pt.name ? ` <span class="pname">${esc(pt.name)}</span>` : ''),
+      sub: err ? `⚠ ${esc(err)}` : esc(stateSum(pt)), err: !!err,
+    };
+  }
+  function seqInfo(q) {
+    const flow = q.flow.val > 0 ? `${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}` : tr('noFlowShort');
+    return { title: `<b>${esc(seqName(q))}</b>`, sub: esc(`${tr('stepsCount')}: ${q.pts.length - 1} · ${flow}`), err: false };
+  }
+  /** Icon button: action, glyph, tooltip, accessible name. */
+  const ib = (act, glyph, title, aria, cls, off) =>
+    `<button type="button" class="icon${cls ? ' ' + cls : ''}" data-act="${act}" title="${escAttr(title)}" aria-label="${escAttr(aria)}"${off ? ' disabled' : ''}>${glyph}</button>`;
+  function rowHead(key, info, buttons, rowName) {
+    const on = open.has(key);
+    return `<div class="row-head"><button type="button" class="icon exp" data-act="toggle" aria-expanded="${on}" aria-controls="body-${key}" ` +
+      `title="${escAttr(tr(on ? 'rowClose' : 'rowOpen'))}" aria-label="${escAttr(tr('aRowToggle', { r: rowName }))}">▸</button>` +
+      `<span class="row-title" data-act="toggle"><span class="row-t">${info.title}</span><span class="sub${info.err ? ' err' : ''}">${info.sub}</span></span>` +
+      `<span class="row-btns">${buttons}</span></div>`;
+  }
+  const field = (key, f, lbl, control, title) =>
+    `<div class="field"><label for="${fid(key, f)}"${title ? ` title="${escAttr(title)}"` : ''}>${esc(lbl)}</label>${control}</div>`;
+  /** Property select, value and unit (two make an air state, one a step target). */
+  function pairHTML(key, fk, fv, k, v, keys, aria) {
+    return `<div class="pair"><select data-f="${fk}" aria-label="${escAttr(tr('aPropOf', { r: aria }))}">` +
+      keys.map(x => `<option value="${x}"${x === k ? ' selected' : ''}>${esc(tr(propDef(x).lk))}</option>`).join('') + '</select>' +
+      `<input type="text" inputmode="decimal" data-f="${fv}" id="${fid(key, fv)}" value="${isFinite(v) ? fmtInput(toDisp(k, v), decOf(k)) : ''}" aria-label="${escAttr(`${aria}: ${tr(propDef(k).lk)}`)}">` +
+      `<span class="unit">${esc(unitOf(k))}</span></div>`;
+  }
+  /** Two properties of an air state, shown as entered (pt.keys) with the point's current values. */
+  function statePairs(key, pt, pre, aria) {
+    const ks = pt.keys || ['t', 'RH'], s = P.state(pt.t, pt.W, pressure()), all = Object.keys(PROPS);
+    return pairHTML(key, pre + 'ka', pre + 'va', ks[0], s[ks[0]], all, aria + ' 1') + pairHTML(key, pre + 'kb', pre + 'vb', ks[1], s[ks[1]], all, aria + ' 2');
+  }
+  const unitRow = (key, f, lbl, val, unit, title) =>
+    `<div class="pair"><label for="${fid(key, f)}"${title ? ` title="${escAttr(title)}"` : ''}>${esc(lbl)}</label>` +
+    `<input type="text" inputmode="decimal" data-f="${f}" id="${fid(key, f)}" value="${val}"><span class="unit">${esc(unit)}</span></div>`;
+  const nameField = (key, pt) => field(key, 'pname', tr('ptNameLbl'),
+    `<input type="text" data-f="pname" id="${fid(key, 'pname')}" maxlength="40" value="${escAttr(pt.name || '')}" placeholder="${escAttr(label(pt))}">`);
+  const outLines = key => `<p class="preview" data-out="state"></p><p class="msg" data-msg id="msg-${key}"></p>`;
 
-  function showSection(id, focusId) {
-    const sec = $(id);
+  function seqBody(q, key) {
+    const units = Object.keys(QUANTITIES.flow.units).map(u => `<option${u === S.units.flow ? ' selected' : ''}>${u}</option>`).join('');
+    const ref = Math.min(q.flow.ref, q.pts.length - 1);
+    const refOpts = q.pts.map((id, k) => `<option value="${k}"${k === ref ? ' selected' : ''}>${esc(tr('point'))} ${esc(nameById(id))}</option>`).join('');
+    const flowTxt = q.flow.val > 0 ? fmtInput(U.to('flow', q.flow.val), U.decimals('flow')) : '';
+    return field(key, 'sname', tr('seqNameLbl'), `<input type="text" data-f="sname" id="${fid(key, 'sname')}" maxlength="80" value="${escAttr(q.name)}" placeholder="${escAttr(seqName(q))}">`) +
+      `<div class="field"><label for="${fid(key, 'flow')}" title="${escAttr(tr('airflowHint'))}">${esc(tr('airflowTitle'))}</label><div class="flow-row">` +
+      `<input type="text" inputmode="decimal" data-f="flow" id="${fid(key, 'flow')}" value="${flowTxt}">` +
+      `<select data-f="funit" aria-label="${escAttr(tr('aFlowUnit'))}">${units}</select></div></div>` +
+      (q.flow.kind === 'vol' ? field(key, 'fref', tr('flowAtLbl'), `<select data-f="fref" id="${fid(key, 'fref')}">${refOpts}</select>`) : '') +
+      `<p class="hint" data-out="mflow"></p>` +
+      field(key, 'rhmax', tr('seqRhMax'), `<select data-f="rhmax" id="${fid(key, 'rhmax')}">${rhMaxOptions(seqRh(q))}</select>`, tr('seqRhMaxTitle')) +
+      `<p class="msg" data-msg id="msg-${key}"></p>`;
+  }
+  function startBody(pt, key) {
+    const others = S.points.filter(p => p !== pt && !p.deco);
+    return `<div class="field"><span class="flabel">${esc(tr('stateLbl'))}</span>${statePairs(key, pt, '', tr('startLbl'))}</div>` +
+      (others.length ? field(key, 'copy', tr('copyFrom'), `<select data-f="copy" id="${fid(key, 'copy')}"><option value="">–</option>` +
+        others.map(p => `<option value="${p.id}">${esc(tr('point'))} ${esc(label(p))} (${esc(seqName(seqOfPoint(p.id)))})</option>`).join('') + '</select>') : '') +
+      nameField(key, pt) + outLines(key);
+  }
+  function mixFields(pt, key) {
+    const x = pt.mix, b = ptById(x.b), own = !!b && b.aux === pt.id;
+    const cands = S.points.filter(p => p !== pt && !p.deco && !p.aux);
+    let h = field(key, 'other', tr('mixOther'), `<select data-f="other" id="${fid(key, 'other')}"><option value="own"${own ? ' selected' : ''}>${esc(tr('mixOwn'))}</option>` +
+      cands.map(p => `<option value="${p.id}"${!own && p.id === x.b ? ' selected' : ''}>${esc(tr('point'))} ${esc(label(p))} (${esc(seqName(seqOfPoint(p.id)))})</option>`).join('') + '</select>');
+    if (own) h += `<div class="field"><span class="flabel">${esc(tr('mixOwnState', { p: label(b) }))}</span>${statePairs(key, b, 'o', tr('mixOther'))}</div>`;
+    const units = Object.keys(QUANTITIES.flow.units).map(u => `<option${u === x.unit ? ' selected' : ''}>${u}</option>`).join('');
+    const num = v => fmtInput(v, v % 1 ? 3 : 0);
+    return h + unitRow(key, 'ma', tr('mixThis'), num(x.va), x.unit) + unitRow(key, 'mb', tr('mixOtherFlow'), num(x.vb), x.unit) +
+      field(key, 'munit', tr('mixUnit'), `<select data-f="munit" id="${fid(key, 'munit')}">${units}</select>`) + `<p class="hint">${esc(tr('mixHint'))}</p>`;
+  }
+  function stepBody(q, pt, key) {
+    const kind = kindOf(pt);
+    let h = `<fieldset class="proc-types"><legend>${esc(tr('stepType'))}</legend>` + PROC_TYPES.map(t =>
+      `<label class="seg-btn" title="${escAttr(tr(TYPE_TITLE[t]))}"><input type="radio" name="type-${pt.id}" data-f="type" value="${t}"${t === kind ? ' checked' : ''}>` +
+      `<span>${esc(tr(TYPE_LABEL[t]))}</span><small>${esc(tr(TYPE_SUB[t]))}</small></label>`).join('') + '</fieldset>';
+    if (kind === 'state') h += `<div class="field"><span class="flabel">${esc(tr('stateLbl'))}</span>${statePairs(key, pt, '', tr('btnState'))}</div>`;
+    else if (kind === 'mix') h += mixFields(pt, key);
+    else {
+      const st = pt.step;
+      h += `<div class="field"><span class="flabel">${esc(tr('targetLbl'))}</span>${pairHTML(key, 'key', 'val', st.key, st.val, STEP_KEYS[kind], tr('targetLbl'))}</div>`;
+      if (kind === 'cool' && isAdpKey(st.key)) h += unitRow(key, 'adp', tr('stepAdp'), isFinite(st.adp) ? fmtInput(U.to('temp', st.adp), 1) : '', U.sym('temp'), tr('adpTitle'));
+      if (st.key === 'hrEff') h += unitRow(key, 'tref', tr('stepTref'), isFinite(st.tRef) ? fmtInput(U.to('temp', st.tRef), 1) : '', U.sym('temp'), tr('trefTitle'));
+      if (kind === 'cool' && !isAdpKey(st.key)) h += field(key, 'rhmax', tr('stepRhMax'), `<select data-f="rhmax" id="${fid(key, 'rhmax')}">${rhMaxOptions(seqRh(q))}</select>`, tr('seqRhMaxTitle'));
+    }
+    h += nameField(key, pt) + outLines(key);
+    if (STEP_HINT[kind]) h += `<details class="hint-box"><summary>${esc(tr('hintSummary'))}</summary><p class="hint">${esc(tr(STEP_HINT[kind]))}</p></details>`;
+    return h;
+  }
+  function ptRow(q, pt, k) {
+    if (!pt) return '';
+    const key = 'p' + pt.id, L = label(pt), last = k === q.pts.length - 1;
+    let btns = '';
+    if (k) btns += ib('up', '↑', tr('moveUp'), tr('aMoveUp', { n: L }), '', k <= 1) + ib('down', '↓', tr('moveDown'), tr('aMoveDown', { n: L }), '', last);
+    btns += ib('add-after', '+', tr('addStepAfter'), tr('aAddStepAfter', { n: L }));
+    if (k) btns += ib('del-step', '✕', tr('delStep'), tr('aDelStep', { n: L }), 'danger');
+    return `<li class="pt-row${k ? '' : ' start'}" data-row="${key}" data-pt="${pt.id}" data-k="${k}">` +
+      rowHead(key, ptInfo(pt, k), btns, `${tr('point')} ${L}`) +
+      `<div class="row-body" id="body-${key}"${open.has(key) ? '' : ' hidden'}>${k ? stepBody(q, pt, key) : startBody(pt, key)}</div></li>`;
+  }
+  function seqRow(q) {
+    const key = 's' + q.id, sn = seqName(q);
+    if (q.egg) {
+      return `<li class="seq-row egg" data-seq="${q.id}" data-row="${key}" style="--seq:#5d5448"><div class="row-head"><span class="row-title"><span class="row-t"><b>${esc(sn)}</b></span></span>` +
+        `<span class="row-btns">${ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger')}</span></div></li>`;
+    }
+    const btns = ib('add-step', '+', tr('addStepTitle'), tr('aAddStep', { s: sn })) + ib('del-seq', '✕', tr('delSeqBtn'), tr('aDelSeq', { s: sn }), 'danger');
+    return `<li class="seq-row" data-seq="${q.id}" data-row="${key}" style="--seq:${seqColor(q)}">` + rowHead(key, seqInfo(q), btns, sn) +
+      `<div class="row-body" id="body-${key}"${open.has(key) ? '' : ' hidden'}>${seqBody(q, key)}</div>` +
+      `<ol class="step-list" aria-label="${escAttr(tr('aSeqPoints', { s: sn }))}">${q.pts.map((id, k) => ptRow(q, ptById(id), k)).join('')}</ol></li>`;
+  }
+  function renderList() {
+    $('seq-list').innerHTML = S.seqs.length ? S.seqs.map(seqRow).join('') : `<li class="seq-empty">${esc(tr('seqEmptyList'))}</li>`;
+    updateRowsInfo();
+  }
+  /** Update the computed text of all rows in place (while typing, without rebuilding the inputs). */
+  function updateRowsInfo() {
+    const p = pressure();
+    document.querySelectorAll('#seq-list [data-row]').forEach(row => {
+      const key = row.dataset.row;
+      const head = row.querySelector(':scope > .row-head'), body = row.querySelector(':scope > .row-body');
+      if (!head || row.classList.contains('egg')) return;
+      let info;
+      if (key[0] === 's') {
+        const q = seqById(+key.slice(1));
+        if (!q) return;
+        info = seqInfo(q);
+        const m = massFlow(q), mf = body && body.querySelector('[data-out="mflow"]');
+        if (mf) mf.textContent = isFinite(m) ? tr('massFlowInfo', { m: fmt(m, 4), mh: fmt(m * 3600, 0) }) : tr('noFlowInfo');
+      } else {
+        const pt = ptById(+row.dataset.pt);
+        if (!pt) return;
+        info = ptInfo(pt, +row.dataset.k);
+        const out = body && body.querySelector('[data-out="state"]');
+        if (out) {
+          const s = P.state(pt.t, pt.W, p);
+          out.innerHTML = `t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} · φ = <b>${fmt(s.RH * 100, 1)}</b> % · ` +
+            `x = <b>${fmt(U.to('hum', s.W), U.decimals('hum'))}</b> ${U.sym('hum')} · h = <b>${fmt(U.to('enth', s.h), U.decimals('enth'))}</b> ${U.sym('enth')}`;
+          out.classList.toggle('stale', ptErr.has(pt.id));
+        }
+        const m = body && body.querySelector('[data-msg]');
+        if (m && !m.dataset.input) m.textContent = ptErr.get(pt.id) || '';
+      }
+      head.querySelector('.row-t').innerHTML = info.title;
+      const sub = head.querySelector('.sub');
+      sub.innerHTML = info.sub;
+      sub.classList.toggle('err', info.err);
+    });
+  }
+  /** Show or hide a row's details without rebuilding the list. */
+  function toggleRow(key, on) {
+    const row = document.querySelector(`#seq-list [data-row="${key}"]`);
+    if (!row) return;
+    if (on === undefined) on = !open.has(key);
+    if (on) open.add(key); else open.delete(key);
+    const body = $('body-' + key), btn = row.querySelector(':scope > .row-head .exp');
+    if (body) body.hidden = !on;
+    if (btn) { btn.setAttribute('aria-expanded', String(on)); btn.title = tr(on ? 'rowClose' : 'rowOpen'); }
+  }
+  /** Put the focus on an element of a row after the list was rebuilt (and show the row). */
+  function focusRow(key, sel) {
+    const row = document.querySelector(`#seq-list [data-row="${key}"]`);
+    if (!row) return;
+    const el = (sel && row.querySelector(sel)) || row.querySelector('.exp') || row.querySelector('button');
+    if (el) el.focus({ preventScroll: true });
     const still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    sec.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'nearest' });
-    sec.classList.remove('flash'); void sec.offsetWidth; sec.classList.add('flash');
-    $(focusId).focus({ preventScroll: true });
+    row.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'nearest' });
   }
 
-  function endEdit(silent) {
-    editIdx = -1;
-    editKind = '';
-    typed = false;
-    $('btn-add').hidden = false;
-    $('btn-update').hidden = true;
-    $('btn-cancel-edit').hidden = true;
-    $('btn-step').hidden = false;
-    $('btn-step-update').hidden = true;
-    $('btn-step-cancel').hidden = true;
-    $('pt-name').value = '';
-    if (!silent) { renderTables(); updatePreview(); }
+  /* ---------- reading a row ---------- */
+  function readPair(body, fk, fv) {
+    const k = fld(body, fk).value, v = parseNum(fld(body, fv).value);
+    return { k, v: isFinite(v) ? fromDisp(k, v) : NaN };
+  }
+  /** The air state of two property fields: {t, W, keys}; throws coded errors. */
+  function solvePair(body, pre) {
+    const A = readPair(body, pre + 'ka', pre + 'va'), B = readPair(body, pre + 'kb', pre + 'vb');
+    if (!isFinite(A.v) || !isFinite(B.v)) throw codeErr('errNumbers');
+    const r = P.solve(A.k, A.v, B.k, B.v, pressure());
+    return { t: r.t, W: r.W, keys: [A.k, B.k] };
+  }
+  const numOf = (body, f) => { const v = parseNum(fld(body, f).value); if (!isFinite(v)) throw codeErr('errNumbers'); return v; };
+  /** Take the values typed in a row into the project. Throws a coded error (and changes nothing) when a value is not usable. */
+  function applyRow(row) {
+    const key = row.dataset.row, body = row.querySelector(':scope > .row-body');
+    if (key[0] === 's') {
+      const q = seqById(+key.slice(1));
+      const raw = fld(body, 'flow').value.trim(), v = raw === '' ? 0 : parseNum(raw);
+      if (!(v >= 0)) throw codeErr('errFlow');
+      q.name = fld(body, 'sname').value.trim();
+      q.flow.val = U.from('flow', v);
+      q.flow.kind = U.def('flow').kind;
+      return;
+    }
+    const pt = ptById(+row.dataset.pt);
+    const kind = row.dataset.k === '0' ? 'state' : kindOf(pt);
+    if (kind === 'state') {
+      const r = solvePair(body, '');
+      Object.assign(pt, { t: r.t, W: r.W, keys: r.keys });
+    } else if (kind === 'mix') {
+      const va = numOf(body, 'ma'), vb = numOf(body, 'mb');
+      if (!(va >= 0 && vb >= 0 && va + vb > 0)) throw codeErr('msgMixFlows');
+      const b = ownAux(pt);
+      const r = b ? solvePair(body, 'o') : null;
+      if (b) Object.assign(b, { t: r.t, W: r.W, keys: r.keys });
+      Object.assign(pt.mix, { va, vb });
+    } else {
+      const st = pt.step, r = readPair(body, 'key', 'val');
+      if (!isFinite(r.v)) throw codeErr('errNumbers');
+      const adp = fld(body, 'adp') ? U.from('temp', numOf(body, 'adp')) : NaN;
+      const tRef = fld(body, 'tref') ? U.from('temp', numOf(body, 'tref')) : NaN;
+      st.key = r.k; st.val = r.v;
+      if (isFinite(adp)) st.adp = adp; else delete st.adp;
+      if (isFinite(tRef)) st.tRef = tRef; else delete st.tRef;
+    }
+    pt.name = fld(body, 'pname').value.trim();
+  }
+  /** Message under a row's fields: an input error (kept while it lasts) or the step's calculation error. */
+  function rowMsg(row, text, target) {
+    const body = row.querySelector(':scope > .row-body'), m = body && body.querySelector('[data-msg]');
+    if (!m) return;
+    body.querySelectorAll('[aria-invalid]').forEach(el => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); });
+    if (text) m.dataset.input = '1'; else delete m.dataset.input;
+    const calc = row.dataset.pt ? ptErr.get(+row.dataset.pt) : '';
+    m.textContent = text || calc || '';
+    const bad = text ? target : calc ? body.querySelector('[data-f="val"], [data-f="ma"]') : null;
+    if (bad && bad.type === 'text') { bad.setAttribute('aria-invalid', 'true'); bad.setAttribute('aria-describedby', m.id); }
   }
 
-  function updateStep() {
-    if (editKind !== 'step' || editIdx < 0 || editIdx >= S.points.length) { endEdit(); return; }
-    const pt = S.points[editIdx];
-    const fromId = readFrom().fromId;
-    const fi = idxOf(fromId);
-    if (fi < 0) { msg('step-msg', tr('msgStepNoFrom')); return; }
-    if (fromId === pt.id || descendants(pt.id).has(fromId)) { msg('step-msg', tr('errStepCycle')); return; }
-    const r = readStepSI();
-    const type = stepType();
-    const rh = seqRh(seqOfPoint(pt.id));
-    let res;
-    try {
-      if (!isFinite(r.v)) throw Object.assign(new Error('numbers'), { code: 'errNumbers' });
-      res = P.processStep(type, S.points[fi], r.k, r.v, pressure(), { rhMax: rh, adp: r.adp, tRef: r.tRef });
-    } catch (e) { msg('step-msg', errText(e)); return; }
-    pt.t = res.t; pt.W = res.W;
-    pt.step = stepRecipe(fromId, type, r, rh);
-    const w = propagate(pt.id);
-    endEdit(true);
-    stepFromTouched = false;
-    msg('step-msg', [tr('msgStepUpdated')].concat(w).join(' '), !w.length);
+  /* ---------- list actions ---------- */
+  function addSequence(t, W) {
+    const pt = addPoint(t, W, '');
+    pt.keys = ['t', 'RH'];
+    const q = newSeq([pt.id]);
+    restructured();
+    open.add('p' + pt.id);
+    msg('seq-msg', tr('msgSeqAdded', { s: seqName(q) }), true);
     refresh();
+    focusRow('p' + pt.id, '[data-f="va"]');
   }
-
-  /* ---------- controls: process step ---------- */
-  function buildStepKeys(keep, want) {
-    const type = stepType();
-    const keys = STEP_KEYS[type];
-    const cur = want && keys.includes(want) ? want : keep && keys.includes($('step-key').value) ? $('step-key').value : keys[0];
-    $('step-key').innerHTML = keys.map(k => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(tr(propDef(k).lk))}</option>`).join('');
-    stepKeyRows();
-    $('step-hint').textContent = tr(STEP_HINT[type]);
+  /** Add a process step after position k of sequence q. */
+  function addStep(q, k) {
+    const prev = ptById(q.pts[k]);
+    const pt = addPoint(prev.t, prev.W, '');
+    setKind(pt, prev.t < 18 ? 'heat' : 'cool', prev);
+    q.pts.splice(k + 1, 0, pt.id);
+    const w = restructured();
+    open.add('p' + pt.id);
+    msg('seq-msg', [tr('msgStepAdded2', { n: label(pt), s: seqName(q) })].concat(w).join(' '), !w.length);
+    refresh();
+    focusRow('p' + pt.id, '[data-f="type"]:checked');
   }
-  /** Unit, ADP row and max. φ row for the chosen target. */
-  function stepKeyRows() {
-    const k = $('step-key').value, cool = stepType() === 'cool';
-    $('step-unit').textContent = unitOf(k);
-    $('step-adp-row').hidden = !cool || !isAdpKey(k);
-    $('step-adp-unit').textContent = U.sym('temp');
-    $('step-rhmax-row').hidden = !cool || isAdpKey(k);
-    $('step-tref-row').hidden = k !== 'hrEff';
-    $('step-tref-unit').textContent = U.sym('temp');
+  function onListClick(e) {
+    const btn = e.target.closest('[data-act]');
+    if (!btn || btn.disabled) return;
+    const row = btn.closest('[data-row]'), key = row.dataset.row, act = btn.dataset.act;
+    if (act === 'toggle') { toggleRow(key); return; }
+    const q = seqById(+btn.closest('.seq-row').dataset.seq);
+    if (!q) return;
+    if (act === 'add-step') { addStep(q, q.pts.length - 1); return; }
+    if (act === 'add-after') { addStep(q, +row.dataset.k); return; }
+    if (act === 'del-seq') {
+      if (!confirmClick(btn, tr('delArmed'), '✕', tr('aDelSeqConfirm', { s: seqName(q) }))) return;
+      const sn = seqName(q), i = S.seqs.indexOf(q);
+      removePoints(new Set(q.pts));
+      S.seqs = S.seqs.filter(x => x !== q);
+      const w = restructured();
+      msg('seq-msg', [tr('msgSeqDeleted', { s: sn })].concat(w).join(' '), !w.length);
+      refresh();
+      const nq = S.seqs[Math.min(i, S.seqs.length - 1)];
+      if (nq) focusRow('s' + nq.id); else $('btn-add-seq').focus();
+      return;
+    }
+    const pt = ptById(+row.dataset.pt), k = +row.dataset.k;
+    if (act === 'del-step') {
+      const L = label(pt);
+      removePoints(new Set([pt.id]));
+      const w = restructured();
+      msg('seq-msg', [tr('msgStepDeleted', { n: L })].concat(w).join(' '), !w.length);
+      refresh();
+      focusRow('p' + q.pts[Math.min(k, q.pts.length - 1)]);
+      return;
+    }
+    if (act === 'up' || act === 'down') {
+      const j = act === 'up' ? k - 1 : k + 1;
+      if (j < 1 || j >= q.pts.length) return;
+      [q.pts[k], q.pts[j]] = [q.pts[j], q.pts[k]];
+      const w = restructured();
+      msg('seq-msg', [tr('msgMoved', { n: label(pt) })].concat(w).join(' '), !w.length);
+      refresh();
+      const moved = j === 1 || j === q.pts.length - 1 ? (act === 'up' ? 'down' : 'up') : act;
+      focusRow('p' + pt.id, `[data-act="${moved}"]`);
+    }
+  }
+  /** Typing in a row: take the values, recalculate and redraw at once (the list keeps its inputs). */
+  function onListInput(e) {
+    if (e.target.type !== 'text') return;
+    const row = e.target.closest('[data-row]');
+    if (!row) return;
+    let err = '';
+    try { applyRow(row); } catch (ex) { err = errText(ex); }
+    recalcAll();
+    renderChart();
+    renderTables();
+    updateRowsInfo();
+    rowMsg(row, err, e.target);   // other rows show their own calculation errors (⚠ in their title)
+  }
+  /** A choice in a row (process, property, stream, unit …): apply it and rebuild the list. */
+  function onListChange(e) {
+    const el = e.target, f = el.dataset.f, row = el.closest('[data-row]');
+    if (!row || !f) return;
+    if (el.type === 'text') { save(); return; }
+    const key = row.dataset.row, body = row.querySelector(':scope > .row-body');
+    const pt = row.dataset.pt ? ptById(+row.dataset.pt) : null;
+    const q = pt ? seqOfPoint(pt.id) : seqById(+key.slice(1));
+    const prev = pt ? ptById(q.pts[q.pts.indexOf(pt.id) - 1]) : null;
+    const p = pressure();
+    const keysOf = (target, a, b) => {
+      // two different properties: choosing the one already used in the other field swaps them
+      const old = target.keys || ['t', 'RH'], nk = [fld(body, a).value, fld(body, b).value];
+      if (nk[0] === nk[1]) nk[f.endsWith('ka') ? 1 : 0] = old[f.endsWith('ka') ? 0 : 1];
+      target.keys = nk;
+    };
+    if (f === 'type') setKind(pt, el.value, prev);
+    else if (f === 'key') {
+      // a new target starts from the step's current result, so the point does not jump
+      const st = pt.step, k = el.value, s = P.state(pt.t, pt.W, p);
+      st.key = k;
+      if (PROPS[k]) st.val = s[k];
+      else if (k === 'hrEff') { st.val = 0.7; if (!isFinite(st.tRef)) st.tRef = 22; }
+      else {
+        if (!isFinite(st.adp)) st.adp = Math.round(Math.min(10, P.dewPoint(prev.W, p) - 3));
+        st.val = k === 'adpBf' ? 0.1 : Math.max(st.adp + 1, Math.min(prev.t, pt.t));
+      }
+    } else if (f === 'ka' || f === 'kb') keysOf(pt, 'ka', 'kb');
+    else if (f === 'oka' || f === 'okb') keysOf(ownAux(pt), 'oka', 'okb');
+    else if (f === 'other') {
+      const cur = ptById(pt.mix.b), aux = ownAux(pt);
+      if (el.value === 'own') {
+        if (!aux) { const b = addPoint(cur.t, cur.W, ''); b.aux = pt.id; pt.mix.b = b.id; }
+      } else {
+        if (aux) S.points = S.points.filter(x => x !== aux);
+        pt.mix.b = +el.value;
+      }
+    } else if (f === 'munit') {
+      // keep the mixing ratio of dry air: convert both values to the new unit
+      const x = pt.mix, A = ptById(x.a), B = ptById(x.b);
+      if (A && B) { x.va = mixVal(A, mixMass(A, x.va, x.unit), el.value); x.vb = mixVal(B, mixMass(B, x.vb, x.unit), el.value); }
+      x.unit = el.value;
+      S.mixUnit = el.value;
+    } else if (f === 'funit') { changeUnits({ flow: el.value }); focusRow(key, '[data-f="funit"]'); return; }
+    else if (f === 'fref') q.flow.ref = +el.value;
+    else if (f === 'rhmax') { q.rhMax = +el.value / 100; S.coilRhMax = q.rhMax; }
+    else if (f === 'copy') { const src = ptById(+el.value); if (src) { pt.t = src.t; pt.W = src.W; } }
+    else return;
+    const w = restructured();
+    msg('seq-msg', w.join(' '));
+    refresh();
+    focusRow(key, f === 'type' ? '[data-f="type"]:checked' : `[data-f="${f}"]`);
+  }
+  /** A point clicked in the chart or the table: show its row (a mixing stream: its mixing step). */
+  function revealPoint(i) {
+    const pt = S.points[i];
+    if (!pt || pt.deco) return;
+    const key = 'p' + (auxOwner(pt) || pt).id;
+    open.add(key);
+    renderList();
+    focusRow(key);
+    const row = document.querySelector(`#seq-list [data-row="${key}"]`);
+    if (row) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
   }
 
   /** Choices for the max. φ at the cooling coil outlet, [%, label key or ''] – suggested values marked. */
@@ -896,168 +1219,6 @@
     if (!list.some(([v]) => v === cur)) { list.push([cur, '']); list.sort((a, b) => b[0] - a[0]); }
     return list.map(([v, k]) =>
       `<option value="${v}"${v === cur ? ' selected' : ''}>${fmt(v, Number.isInteger(v) ? 0 : 1)} %${k && !short ? ' – ' + esc(tr(k)) : ''}</option>`).join('');
-  }
-  /** The form's max. φ shows the active sequence's value (the default for a new one if none). */
-  function buildRhMaxSelect() {
-    $('step-rhmax').innerHTML = rhMaxOptions(seqRh(seqById(S.activeSeq)));
-  }
-  function readStepSI() {
-    const k = $('step-key').value, v = parseNum($('step-val').value), a = parseNum($('step-adp').value), tr0 = parseNum($('step-tref').value);
-    return { k, v: isFinite(v) ? fromDisp(k, v) : NaN, adp: isFinite(a) ? U.from('temp', a) : NaN, tRef: isFinite(tr0) ? U.from('temp', tr0) : NaN };
-  }
-  function writeStepSI(r) {
-    if (isFinite(r.v)) $('step-val').value = fmtInput(toDisp(r.k, r.v), decOf(r.k));
-    if (isFinite(r.adp)) $('step-adp').value = fmtInput(U.to('temp', r.adp), 1);
-    if (isFinite(r.tRef)) $('step-tref').value = fmtInput(U.to('temp', r.tRef), 1);
-    stepKeyRows();
-  }
-  /** Step recipe as stored on a point. */
-  function stepRecipe(fromId, type, r, rh) {
-    const st = { from: fromId, type, key: r.k, val: r.v };
-    if (type === 'cool' && isAdpKey(r.k)) st.adp = r.adp;
-    else if (r.k === 'hrEff') st.tRef = r.tRef;
-    else if (type === 'cool') st.rhMax = rh;
-    return st;
-  }
-
-  function addStep() {
-    const { q: contQ, fromId } = readFrom();
-    const fi = idxOf(fromId);
-    if (fi < 0) { msg('step-msg', tr('msgStepNoFrom')); return; }
-    const r = readStepSI();
-    const type = stepType();
-    const rh = seqRh(contQ || seqById(S.activeSeq));   // a new sequence inherits the active sequence's max. φ
-    let res;
-    try {
-      if (!isFinite(r.v)) throw Object.assign(new Error('numbers'), { code: 'errNumbers' });
-      res = P.processStep(type, S.points[fi], r.k, r.v, pressure(), { rhMax: rh, adp: r.adp, tRef: r.tRef });
-    } catch (e) { msg('step-msg', errText(e)); return; }
-    let q = contQ, note = '';
-    if (!q) {
-      q = newSeq([fromId], rh);
-      note = ' ' + tr('msgStepNewSeq', { s: seqName(q), p: name(fi) });
-    }
-    const pt = addPoint(res.t, res.W, '', false);
-    pt.step = stepRecipe(fromId, type, r, rh);
-    q.pts.push(pt.id);
-    S.activeSeq = q.id;
-    stepFromTouched = false;
-    typed = false;
-    stepMem = {};
-    msg('step-msg', tr('msgStepAdded', { n: S.points.length }) + note, true);
-    refresh();
-  }
-  /** A target that works from point `from`: heating +10 K, cooling to 14 °C (5 K lower from a cool point), steam +20 % φ, adiabatic to 90 % φ. */
-  function suggestTarget(type, from) {
-    if (!from) return { cool: { k: 't', v: 14 }, heat: { k: 't', v: 22 }, steam: { k: 'RH', v: 0.5 }, adiabatic: { k: 'RH', v: 0.9 } }[type];
-    const rh = P.state(from.t, from.W, pressure()).RH;
-    if (type === 'heat') return { k: 't', v: Math.round(from.t + 10) };
-    if (type === 'cool') return { k: 't', v: from.t > 19 ? 14 : Math.round(from.t - 5) };
-    if (type === 'steam') return { k: 'RH', v: Math.min(0.95, Math.round(rh * 100 + 20) / 100) };
-    return { k: 'RH', v: rh < 0.85 ? 0.9 : 0.95 };
-  }
-  /** Put a suggested target in the step form, unless the user typed one or a step is being edited. */
-  function applySuggestion() {
-    if (typed || editKind === 'step') return;
-    const from = S.points[idxOf(readFrom().fromId)];
-    const sg = suggestTarget(stepType(), from);
-    if ($('step-key').value !== sg.k) buildStepKeys(false, sg.k);
-    writeStepSI(sg);
-  }
-  /** Switching the process button: keep a typed target of the old process, show the typed or a suggested one for the new. */
-  function onStepTypeChange() {
-    const r = readStepSI();
-    if (editKind !== 'step' && typed && isFinite(r.v)) stepMem[curType] = { k: r.k, v: r.v };
-    curType = stepType();
-    const m = editKind === 'step' ? null : stepMem[curType];
-    typed = !!m;
-    buildStepKeys(false, m ? m.k : suggestTarget(curType, null).k);
-    if (m) writeStepSI(m);
-    updatePreview();   // puts in the suggestion when nothing was typed
-  }
-
-  /** Clicking a point in the chart: the next step starts there (the end of a sequence continues it, any other point starts a new one). */
-  function pickPoint(i) {
-    const pt = S.points[i];
-    if (!pt || pt.deco || editKind === 'point') return;
-    if (editKind === 'step') {
-      if (pt.id === S.points[editIdx].id) return;
-      $('step-from').value = 'p' + pt.id;
-      stepFromTouched = true;
-      updatePreview();
-      showSection('step-section', 'step-val');
-      return;
-    }
-    const ends = seqEnds().filter(q => q.pts[q.pts.length - 1] === pt.id);
-    const q = ends.find(x => x.id === S.activeSeq) || ends[0];
-    if (q) S.activeSeq = q.id;
-    stepFromTouched = true;
-    $('step-from').value = q ? 's' + q.id : 'p' + pt.id;   // refresh keeps a choice the user made
-    refresh();
-    msg('step-msg', q ? tr('msgPickEnd', { s: seqName(q), p: name(i) }) : tr('msgPickNew', { p: name(i) }), true);
-    showSection('step-section', 'step-val');
-  }
-
-  /* ---------- live preview of the two forms ---------- */
-  let previewForm = '';   // 'start' or 'step' while the focus is in that form: its result is drawn in the chart
-  const previewData = { start: null, step: null };
-  function stateLine(label, t, W) {
-    const s = P.state(t, W, pressure());
-    return `${esc(label)}: t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} · φ = <b>${fmt(s.RH * 100, 1)}</b> % · ` +
-      `x = <b>${fmt(U.to('hum', s.W), U.decimals('hum'))}</b> ${U.sym('hum')} · h = <b>${fmt(U.to('enth', s.h), U.decimals('enth'))}</b> ${U.sym('enth')}`;
-  }
-  /** Show what the forms would add: as text under each form, and in the chart for the form in use. */
-  function updatePreview() {
-    applySuggestion();
-    const sp = $('start-preview');
-    previewData.start = null;
-    try {
-      const r = solveFromForm();
-      previewData.start = { t: r.t, W: r.W };
-      sp.innerHTML = stateLine(tr('prevStart'), r.t, r.W);
-      sp.classList.remove('err');
-    } catch (e) { sp.textContent = errText(e); sp.classList.add('err'); }
-
-    const pp = $('step-preview');
-    previewData.step = null;
-    const { q, fromId } = readFrom();
-    const fi = idxOf(fromId);
-    pp.classList.remove('err');
-    if (fi < 0) pp.textContent = '';
-    else {
-      const r = readStepSI(), type = stepType();
-      const rh = editKind === 'step' && S.points[editIdx] ? seqRh(seqOfPoint(S.points[editIdx].id)) : seqRh(q || seqById(S.activeSeq));
-      try {
-        if (!isFinite(r.v)) throw Object.assign(new Error('numbers'), { code: 'errNumbers' });
-        const res = P.processStep(type, S.points[fi], r.k, r.v, pressure(), { rhMax: rh, adp: r.adp, tRef: r.tRef });
-        previewData.step = { a: S.points[fi], b: { t: res.t, W: res.W }, rhLim: type === 'cool' && !isAdpKey(r.k) ? rh : 1, color: q ? seqColor(q) : '' };
-        pp.innerHTML = stateLine(tr('prevStep'), res.t, res.W);
-      } catch (e) { pp.textContent = errText(e); pp.classList.add('err'); }
-    }
-    previewShow();
-  }
-  /** Dashed preview in the chart: the process line and the new point, or the new start point. */
-  function previewShow() {
-    const svg = $('chart');
-    const old = svg.querySelector('#preview-layer');
-    if (old) old.remove();
-    const d = previewForm && previewData[previewForm];
-    if (!d || !mapping) return;
-    const col = (previewForm === 'step' && d.color) || '#0b5cad';
-    let html = '';
-    if (previewForm === 'step') {
-      const xy = P.processPath(d.a, d.b, pressure(), d.rhLim).map(q => mapping.xy(q.t, q.W));
-      html += `<path d="M${xy.map(q => q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('L')}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="6 4"/>`;
-    }
-    const tgt = previewForm === 'step' ? d.b : d;
-    const [x, y] = mapping.xy(tgt.t, tgt.W);
-    html += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8" fill="#fff" fill-opacity=".75" stroke="${col}" stroke-width="2" stroke-dasharray="3 2"/>`;
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.id = 'preview-layer';
-    g.setAttribute('pointer-events', 'none');
-    g.setAttribute('clip-path', `url(#clip-${S.chart}-box)`);   // like the process lines: inside the plot frame
-    g.innerHTML = html;
-    svg.insertBefore(g, svg.querySelector('#kb-cursor'));
   }
 
   /* ---------- controls: pressure, range, lines ---------- */
@@ -1095,7 +1256,6 @@
     $('opt-connect').checked = S.connect;
     $('opt-click').checked = S.clickAdd;
     $('num-fmt').value = S.numFmt;
-    $('mix-unit').innerHTML = Object.keys(QUANTITIES.flow.units).map(u => `<option${u === S.mixUnit ? ' selected' : ''}>${u}</option>`).join('');
     $('sum-range').textContent = `${fmt(U.to('temp', S.range.tMin), 0)} … ${fmt(U.to('temp', S.range.tMax), 0)} ${U.sym('temp')}`;
     const preset = Object.keys(PRESETS).find(n => Object.keys(PRESETS[n]).every(k => S.units[k] === PRESETS[n][k]));
     $('sum-units').textContent = `${tr(preset ? 'sum' + preset : 'sumMixed')}, ${S.numFmt === 'de-DE' ? '1.234,56' : '1,234.56'}`;
@@ -1104,8 +1264,6 @@
       const pr = PRESETS[b.dataset.preset];
       b.setAttribute('aria-pressed', Object.keys(pr).every(k => S.units[k] === pr[k]) ? 'true' : 'false');
     });
-    buildRhMaxSelect();
-    updateFormUnits();
   }
   function updatePressureInfo() {
     const p = pressure();
@@ -1220,7 +1378,8 @@
         return;
       }
       const pd = S.points[+c.dataset.idx];
-      drag = { idx: +c.dataset.idx, moved: false, hadStep: !!(pd.step || pd.mix), x: e.clientX, y: e.clientY };
+      if (!pd) return;
+      drag = { idx: +c.dataset.idx, id: pd.id, moved: false, hadStep: !!(pd.step || pd.mix), x: e.clientX, y: e.clientY };
       svg.setPointerCapture(e.pointerId);
       e.preventDefault();
     });
@@ -1254,16 +1413,24 @@
           const Ws = P.wsat(d.t, pressure());
           const W = Math.max(0, Math.min(d.W, Ws));
           drag.sat = d.W > Ws;   // the pointer is in the fog region: the point stays on the saturation curve
-          const pt = S.points[drag.idx];
+          const pt = ptById(drag.id);
           pt.t = d.t;
           pt.W = W;
-          if (pt.step) delete pt.step;   // moved by hand: no longer follows its recipe
-          if (pt.mix) delete pt.mix;
-          drag.warn = propagate(pt.id);
+          delete pt.keys;   // shown as t and φ from now on
+          if (pt.step || pt.mix) {
+            // moved by hand: a fixed state from now on (a mixing step's own second stream goes with its recipe)
+            const aux = ownAux(pt);
+            if (aux) S.points = S.points.filter(x => x !== aux);
+            delete pt.step;
+            delete pt.mix;
+          }
+          drag.idx = idxOf(pt.id);
+          drag.warn = recalcAll();
           drag.moved = true;
           renderChart();
         }
-        showTooltip(e, d && { t: S.points[drag.idx].t, W: S.points[drag.idx].W, note: drag.sat ? tr('tipSat') : '' });
+        const dp = ptById(drag.id);
+        showTooltip(e, d && { t: dp.t, W: dp.W, note: drag.sat ? tr('tipSat') : '' });
         return;
       }
       showTooltip(e, d);
@@ -1275,7 +1442,7 @@
         pickedAt = performance.now();
         const idx = drag.idx;
         drag = null;
-        pickPoint(idx);
+        revealPoint(idx);
         return;
       }
       if (drag.moved) {
@@ -1284,6 +1451,7 @@
         const notes = drag.hadStep ? [tr('msgDragFixed', { n: name(drag.idx) })] : [];
         if (drag.sat) notes.push(tr('msgDragSat', { n: name(drag.idx) }));
         msg('chart-msg', notes.concat(drag.warn || []).join(' '), !drag.sat && !(drag.warn && drag.warn.length));
+        restructured();
         refresh();
       }
       drag = null;
@@ -1319,7 +1487,7 @@
       if (suppressClick) { suppressClick = false; return; }
       if (performance.now() - pickedAt < 600) return;
       const c = e.target.closest && e.target.closest('circle.pt, circle.pt-hit');
-      if (c) { pickPoint(+c.dataset.idx); return; }
+      if (c) { revealPoint(+c.dataset.idx); return; }
       if (!S.clickAdd) return;
       addStartAt(dataAt(e));
     });
@@ -1327,11 +1495,8 @@
   }
   function addStartAt(d) {
     if (!d) return;
-    if (d.W > P.wsat(d.t, pressure()) * (1 + 1e-9)) { msg('add-msg', tr('msgFogClick')); return; }
-    addPoint(d.t, d.W, '', true);
-    stepFromTouched = false;
-    msg('add-msg', startedMsg(), true);
-    refresh();
+    if (d.W > P.wsat(d.t, pressure()) * (1 + 1e-9)) { msg('chart-msg', tr('msgFogClick')); return; }
+    addSequence(d.t, d.W);
   }
 
   /* ---------- keyboard cursor: read the air properties anywhere in the chart without a mouse ---------- */
@@ -1437,7 +1602,7 @@
     const p = pressure();
     const sep = S.numFmt === 'de-DE' ? ';' : ',';
     const num = (v, d) => {
-      const s = isFinite(v) ? v.toFixed(d) : '';
+      const s = isFinite(v) ? (Math.abs(v) < 0.5 * Math.pow(10, -d) ? 0 : v).toFixed(d) : '';   // no "-0.00"
       return S.numFmt === 'de-DE' ? s.replace('.', ',') : s;
     };
     const q = s => '"' + String(s).replace(/"/g, '""') + '"';
@@ -1476,12 +1641,13 @@
         const dt = b.t - a.t, dW = b.W - a.W;
         const dh = P.enthalpy(b.t, b.W) - P.enthalpy(a.t, a.W);
         const dhs = (1.006 + 1.86 * (a.W + b.W) / 2) * dt;   // as in the process table on screen
-        const c = P.classify(a, b) === 'coolDehum' ? P.coilADP(a, b, p) : null;
-        const pw = v => (isFinite(m) ? num(U.to('power', m * v), pd) : '');
-        lines.push([q(`${nameById(sq.pts[k - 1])} -> ${nameById(sq.pts[k])}`), q(tr('k_' + P.classify(a, b))),
+        const mixing = !!b.mix;   // adiabatic: no heat or water flow
+        const c = !mixing && P.classify(a, b) === 'coolDehum' ? P.coilADP(a, b, p) : null;
+        const pw = v => (isFinite(m) && !mixing ? num(U.to('power', m * v), pd) : '');
+        lines.push([q(`${ptErr.has(b.id) ? '! ' : ''}${nameById(sq.pts[k - 1])} -> ${nameById(sq.pts[k])}`), q(mixing ? tr('btnMix') : tr('k_' + P.classify(a, b))),
           num(U.toDelta('temp', dt), 1), num(U.toDelta('hum', dW), U.decimals('hum')), num(U.toDelta('enth', dh), U.decimals('enth')),
           Math.abs(dh) > 1e-9 ? num(dhs / dh, 2) : '', Math.abs(dW) > 1e-9 ? num(U.toDelta('enth', dh / dW), 0) : '',
-          pw(dh), pw(dhs), pw(dh - dhs), isFinite(m) ? num(U.to('water', m * dW), U.decimals('water')) : '',
+          pw(dh), pw(dhs), pw(dh - dhs), isFinite(m) && !mixing ? num(U.to('water', m * dW), U.decimals('water')) : '',
           c ? num(U.to('temp', c.t), 1) : '', c ? num(c.bf, 2) : ''].join(sep));
       }
     }
@@ -1523,16 +1689,15 @@
     const ids = xy.map(([x, y]) => {
       const q = mapping.inv(B.x0 + fx * pw + (x - x0) * sc, B.y1 - fy * ph - (y - y0) * sc);
       const W = Math.max(0, Math.min(q.W, 0.97 * P.wsat(q.t, p)));
-      const pt = addPoint(q.t, W, '', false);
+      const pt = addPoint(q.t, W, '');
       pt.deco = true;
       return pt.id;
     });
-    const prev = S.activeSeq;
     const q = newSeq(ids.concat(ids[0]));
     q.name = tr('menhir');
     q.egg = true;
-    S.activeSeq = seqById(prev) ? prev : q.id;
-    msg('add-msg', tr('menhirMsg'), true);
+    restructured();
+    msg('seq-msg', tr('menhirMsg'), true);
     refresh();
   }
 
@@ -1541,12 +1706,7 @@
     $('btn-redo').addEventListener('click', redo);
     document.addEventListener('keydown', e => {
       // Esc: close the chart tooltip and cancel an edit in progress
-      if (e.key === 'Escape') {
-        $('tooltip').hidden = true;
-        if (editKind === 'point') $('btn-cancel-edit').click();
-        else if (editKind === 'step') $('btn-step-cancel').click();
-        return;
-      }
+      if (e.key === 'Escape') { $('tooltip').hidden = true; return; }
       // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z – text fields keep their own undo
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const t = e.target;
@@ -1557,9 +1717,9 @@
     });
     // a message belongs to the last action: clear it when the user starts the next input there
     document.querySelector('aside').addEventListener('input', e => {
-      if (editIdx >= 0) return;   // keep "Editing point …" visible while editing
+      if (e.target.closest('#seq-list')) return;   // the list marks its own fields
       const sec = e.target.closest('section');
-      const m = sec && sec.querySelector('.msg');
+      const m = sec && sec.querySelector(':scope > .msg, :scope > details > .msg');
       if (m && m.textContent) m.textContent = '';
       if (e.target.getAttribute('aria-invalid')) { e.target.removeAttribute('aria-invalid'); describedBy(e.target, ''); }
     });
@@ -1590,141 +1750,14 @@
     });
 
 
-    $('in-a-key').addEventListener('change', updateFormUnits);
-    $('in-b-key').addEventListener('change', updateFormUnits);
-    $('btn-add').addEventListener('click', () => {
-      try {
-        const r = solveFromForm();
-        addPoint(r.t, r.W, $('pt-name').value.trim(), true);
-        $('pt-name').value = '';
-        stepFromTouched = false;
-        msg('add-msg', startedMsg(), true);
-        refresh();
-      } catch (e) { msg('add-msg', errText(e)); }
-    });
-    $('btn-update').addEventListener('click', () => {
-      if (editKind !== 'point' || editIdx < 0 || editIdx >= S.points.length) { endEdit(); return; }
-      try {
-        const r = solveFromForm();
-        const pt = S.points[editIdx];
-        Object.assign(pt, { t: r.t, W: r.W, name: $('pt-name').value.trim() });
-        delete pt.mix;   // typed values replace a mixture recipe
-        const w = propagate(pt.id);
-        msg('add-msg', [tr('msgUpdated')].concat(w).join(' '), !w.length);
-        endEdit();
-        refresh();
-      } catch (e) { msg('add-msg', errText(e)); }
-    });
-    $('btn-cancel-edit').addEventListener('click', () => { msg('add-msg', ''); endEdit(); });
-    for (const id of ['in-a-val', 'in-b-val', 'pt-name']) {
-      $(id).addEventListener('keydown', e => { if (e.key === 'Enter') (editIdx >= 0 ? $('btn-update') : $('btn-add')).click(); });
-    }
-
-    // process step
-    document.querySelectorAll('input[name="step-type"]').forEach(el => el.addEventListener('change', onStepTypeChange));
-    // live preview: recompute while typing; draw it in the chart while the form has the focus
-    for (const [sec, form] of [['start-section', 'start'], ['step-section', 'step']]) {
-      $(sec).addEventListener('input', updatePreview);
-      $(sec).addEventListener('change', updatePreview);
-      $(sec).addEventListener('focusin', () => { if (previewForm !== form) { previewForm = form; previewShow(); } });
-      $(sec).addEventListener('focusout', () => setTimeout(() => {
-        if (previewForm === form && !$(sec).contains(document.activeElement)) { previewForm = ''; previewShow(); }
-      }, 0));
-    }
-    for (const id of ['step-val', 'step-adp', 'step-tref']) $(id).addEventListener('input', () => { typed = true; });
-    // 'input' comes before the form's own preview update, so the choice is the user's before a suggestion could replace it
-    const onStepKey = () => {
-      typed = true;
-      // a bypass factor is a fraction: start from a typical 0,10 instead of a temperature
-      if ($('step-key').value === 'adpBf' && !(parseNum($('step-val').value) >= 0 && parseNum($('step-val').value) < 1)) $('step-val').value = fmtInput(0.1, 2);
-      if ($('step-key').value === 'hrEff' && !(parseNum($('step-val').value) > 0 && parseNum($('step-val').value) <= 100)) $('step-val').value = fmtInput(70, 0);
-      stepKeyRows();
-    };
-    $('step-key').addEventListener('input', onStepKey);
-    $('step-key').addEventListener('change', onStepKey);
-    for (const id of ['step-adp', 'step-tref']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') (editKind === 'step' ? updateStep : addStep)(); });
-    $('step-from').addEventListener('change', () => {
-      stepFromTouched = true;
-      const v = $('step-from').value;
-      // continuing a sequence makes it the active one (its block is highlighted, its max. φ is shown)
-      if (v[0] === 's' && editKind !== 'step') { S.activeSeq = +v.slice(1); refresh(); }
-    });
-    $('btn-step').addEventListener('click', addStep);
-    $('btn-step-update').addEventListener('click', updateStep);
-    $('btn-step-cancel').addEventListener('click', () => { msg('step-msg', ''); stepFromTouched = false; endEdit(); });
-    $('step-rhmax').addEventListener('change', () => {
-      const v = +$('step-rhmax').value / 100;
-      const q = seqById(S.activeSeq);
-      if (q) setSeqRh(q, v);   // applies to every cooling step of the active sequence
-      else { S.coilRhMax = v; save(); }
-    });
-    $('step-val').addEventListener('keydown', e => { if (e.key === 'Enter') (editKind === 'step' ? updateStep : addStep)(); });
-
-    $('btn-mix').addEventListener('click', () => {
-      if (S.points.length < 2) { msg('mix-msg', tr('msgMixNeed2')); return; }
-      const a = idxOf(+$('mix-a').value), b = idxOf(+$('mix-b').value);
-      const va = parseNum($('mix-ma').value), vb = parseNum($('mix-mb').value);
-      if (a === b) { msg('mix-msg', tr('msgMixSame')); return; }
-      if (!(va >= 0 && vb >= 0 && va + vb > 0)) { msg('mix-msg', tr('msgMixFlows')); return; }
-      // the recipe stays on the point, so the mixture follows its streams
-      const mx = { a: S.points[a].id, b: S.points[b].id, va, vb, unit: S.mixUnit };
-      const r = mixResult(mx);
-      if (r.fog) { msg('mix-msg', tr('msgMixFog')); return; }
-      const pt = addPoint(r.t, r.W, `M(${name(a)}+${name(b)})`, true);
-      pt.mix = mx;
-      stepFromTouched = false;
-      msg('mix-msg', tr('msgMixAdded'), true);
-      refresh();
-    });
-    $('mix-unit').addEventListener('change', () => { S.mixUnit = $('mix-unit').value; save(); });
-
-    // sequence blocks (event delegation)
-    const sw = $('seq-wrap');
-    const seqOf = el => seqById(+el.closest('.seq-block').dataset.seq);
-    sw.addEventListener('click', e => {
-      const btn = e.target.closest('button');
-      if (!btn) return;
-      const q = seqOf(btn);
-      if (!q) return;
-      const act = btn.dataset.act;
-      if (act === 'activate') { S.activeSeq = q.id; stepFromTouched = false; refresh(); }
-      else if (act === 'rm-pt') { q.pts.splice(+btn.dataset.k, 1); refresh(); }
-      else if (act === 'del-seq') {
-        if (!confirmClick(btn, tr('delSeqConfirm'), tr('delSeq'))) return;
-        S.seqs = S.seqs.filter(x => x !== q);
-        if (q.egg) {
-          // a menhir takes its own decorative points with it
-          const gone = new Set(q.pts.filter(id => { const pt = S.points[idxOf(id)]; return pt && pt.deco; }));
-          if (editIdx >= 0 && gone.has(S.points[editIdx].id)) endEdit(true);
-          const editId = editIdx >= 0 ? S.points[editIdx].id : null;
-          S.points = S.points.filter(pt => !gone.has(pt.id));
-          S.seqs.forEach(x => { x.pts = x.pts.filter(id => !gone.has(id)); });
-          S.points.forEach(pt => {
-            if (pt.step && gone.has(pt.step.from)) delete pt.step;
-            if (pt.mix && (gone.has(pt.mix.a) || gone.has(pt.mix.b))) delete pt.mix;
-          });
-          if (editId !== null) editIdx = idxOf(editId);
-        }
-        if (S.activeSeq === q.id) S.activeSeq = S.seqs.length ? S.seqs[0].id : 0;
-        refresh();
-      }
-    });
-    sw.addEventListener('change', e => {
-      const el = e.target;
-      const q = seqOf(el);
-      if (!q) return;
-      if (el.classList.contains('seq-rhmax')) { setSeqRh(q, +el.value / 100); return; }
-      if (el.classList.contains('seq-name')) q.name = el.value.trim();
-      else if (el.classList.contains('flow-val')) {
-        const raw = el.value.trim();
-        const v = raw === '' ? 0 : parseNum(raw);
-        if (!(v >= 0)) { el.value = ''; return; }
-        q.flow.val = U.from('flow', v);
-        q.flow.kind = U.def('flow').kind;
-      } else if (el.classList.contains('flow-unit')) { changeUnits({ flow: el.value }); return; }
-      else if (el.classList.contains('flow-ref')) q.flow.ref = +el.value;
-      else if (el.classList.contains('add-pt')) { if (el.value !== '') q.pts.push(+el.value); }
-      refresh();
+    // sequence list
+    $('btn-add-seq').addEventListener('click', () => addSequence(25, P.wFromRH(25, 0.5, pressure())));
+    $('seq-list').addEventListener('click', onListClick);
+    $('seq-list').addEventListener('input', onListInput);
+    $('seq-list').addEventListener('change', onListChange);
+    $('seq-list').addEventListener('keydown', e => {
+      // Enter in a field: take it (like leaving the field)
+      if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); save(); }
     });
 
     $('p-mode').addEventListener('change', () => {
@@ -1747,7 +1780,7 @@
       }
       updatePressureInfo();
       // steps defined by φ or x give other states at another pressure; warnings go next to the field
-      msg('p-msg', recalcAll(true).join(' '));
+      msg('p-msg', recalcAll().join(' '));
       refresh();
     });
 
@@ -1768,10 +1801,7 @@
       if (q) changeUnits({ [q]: e.target.value });
     });
     $('num-fmt').addEventListener('change', () => {
-      const formSI = readFormSI(), stepSI = readStepSI();
       S.numFmt = $('num-fmt').value;
-      writeFormSI(formSI);
-      writeStepSI(stepSI);
       syncControls();
       refresh();
     });
@@ -1805,38 +1835,13 @@
       if (!confirmClick($('btn-clear'), tr('clearConfirm', { n: S.points.length }), tr('clearAll'))) return;
       S.points = [];
       S.seqs = [];
-      S.activeSeq = 0;
-      endEdit();
+      open.clear();
       refresh();
     });
 
-    const body = $('pts-table').tBodies[0];
-    body.addEventListener('click', e => {
-      const btn = e.target.closest('button');
-      if (!btn) return;
-      const i = +btn.closest('tr').dataset.idx;
-      const act = btn.dataset.act;
-      if (act === 'del') {
-        const id = S.points[i].id;
-        // two clicks, like the other delete buttons; say when following steps lose their recipe
-        const deps = S.points.filter(q => usesPoint(q, id)).length;
-        const sr = tr('delPtConfirm', { n: name(i) }) + (deps ? ' ' + tr('delPtDeps', { k: deps }) : '');
-        if (!confirmClick(btn, tr('delArmed'), '✕', sr)) { btn.title = sr; return; }
-        S.points.splice(i, 1);
-        S.seqs.forEach(q => { q.pts = q.pts.filter(x => x !== id); });
-        S.points.forEach(q => {
-          if (q.step && q.step.from === id) delete q.step;
-          if (q.mix && (q.mix.a === id || q.mix.b === id)) delete q.mix;
-        });
-        if (editIdx === i) endEdit(); else if (editIdx > i) editIdx--;
-        refresh();
-      } else if (act === 'edit') startEdit(i);
-    });
-    body.addEventListener('change', e => {
-      if (!e.target.classList.contains('name')) return;
-      const i = +e.target.closest('tr').dataset.idx;
-      S.points[i].name = e.target.value.trim();
-      refresh();
+    $('pts-table').tBodies[0].addEventListener('click', e => {
+      const b = e.target.closest('[data-act="open"]');
+      if (b) revealPoint(+b.closest('tr').dataset.idx);
     });
   }
 
@@ -1856,13 +1861,10 @@
 
   /* ---------- init ---------- */
   S.seqs.forEach(q => { q.flow.kind = U.def('flow').kind; });
-  // older saves: one max. φ per cooling step → make each sequence's cooling steps use the sequence's value
-  if (S.seqs.map(syncSeqRh).some(Boolean)) recalcAll(true);
-  buildPropSelects(false);
+  recalcAll();
   setupFolds();
   wire();
   setupChartEvents();
   applyLanguage();
-  writeFormSI({ a: { k: 't', v: 25 }, b: { k: 'RH', v: 0.5 } });
   refresh();
 })();
