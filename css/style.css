@@ -180,6 +180,23 @@ section.fold > details > :not(summary) { margin-left: 12px; margin-right: 12px; 
 section.fold > details > :last-child { margin-bottom: 12px; }
 @media (prefers-reduced-motion: reduce) { section.fold > details > summary::before { transition: none; } }
 
+/* calculator dialog */
+dialog.calc { width: min(560px, 94vw); max-height: 92vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--panel); color: inherit; }
+dialog.calc::backdrop { background: rgba(20, 26, 34, .45); }
+.calc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.calc-head h2 { margin: 0; }
+.calc-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 46px auto; gap: 6px 8px; align-items: center; }
+.calc-grid > label { overflow-wrap: anywhere; }
+@media (max-width: 480px) { dialog.calc { padding: 12px; } .calc-grid { gap: 6px; } .calc-grid .lock { font-size: 11px; } }
+.calc-grid h3 { grid-column: 1 / -1; margin: 10px 0 0; font-size: var(--fs-sm); color: var(--muted); }
+.calc-grid .unit { color: var(--muted); font-size: var(--fs-sm); }
+.calc-grid input[type=text] { width: 100%; box-sizing: border-box; text-align: right; }
+.calc-grid input[readonly] { background: var(--chip-bg); }
+.calc-grid output { text-align: right; font-variant-numeric: tabular-nums; padding: 4px 6px; }
+.calc-grid .lock { display: inline-flex; gap: 4px; align-items: center; font-size: var(--fs-xs); color: var(--muted); }
+.calc-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.calc-foot .hint { margin: 0; flex: 1; min-width: 160px; }
+
 /* print / PDF */
 #print-view { display: none; }
 @media print {
@@ -218,6 +235,7 @@ section.fold > details > :last-child { margin-bottom: 12px; }
 #tooltip .tip-warn { color: #ffd2cc; }
 #print-view .pv-meta { grid-column: 1 / -1; font-size: 8pt; color: #333; }
 
+/* PATTERN: row-list – see docs/PATTERN-row-list.md */
 /* sequence list: a sequence row (settings) with its points as rows (start point, then the process steps) */
 .seq-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .seq-empty { border: 2px dashed var(--border); border-radius: 8px; padding: 22px 14px; text-align: center; color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }

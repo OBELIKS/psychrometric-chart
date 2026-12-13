@@ -53,6 +53,7 @@
     .dir-lbl{font-size:12px;font-weight:600}
     .pt{stroke:#fff;stroke-width:2;cursor:grab}
     .pt-hit{fill:transparent;stroke:none;cursor:grab;pointer-events:all}
+    .seg-hit{fill:none;stroke:transparent;stroke-width:14;stroke-linecap:round;stroke-linejoin:round;cursor:grab;pointer-events:stroke}
     .out-note{fill:#b3261e;font-weight:600}
     .foot{font-size:11px;fill:#666}
     .pt-lbl{font-size:14px;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3.5px;stroke-linejoin:round;pointer-events:none}
@@ -647,10 +648,12 @@
       // path that never crosses the saturation curve (straight where possible)
       const sc = P.processPath(pts[sg.a], pts[sg.b], p, sg.rhLim).map(q => m.xy(q.t, q.W));
       segPix.push(sc.slice());
+      const hit = sg.drag && sc.length > 1 ? pathOf(sc) : '';   // a wide invisible line to grab the segment with the mouse
       shortenEnd(sc, 8);   // the arrow stops at the point's circle
       if (sc.length < 2) continue;
       const dash = dashOf(Number.isInteger(sg.dash) ? sg.dash : sg.seq);
       g.push(`<path class="proc" stroke="${sg.color}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" marker-end="url(#${idp}arrow-${colors.indexOf(sg.color)})" d="${pathOf(sc)}"/>`);
+      if (hit) g.push(`<path class="seg-hit" data-a="${sg.a}" data-b="${sg.b}" d="${hit}"/>`);
     }
     // mixing: dashed arrows from both streams to the mixture (a straight line in h–x)
     for (const mx of mixes) {

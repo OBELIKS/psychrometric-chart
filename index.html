@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Psychrometric chart &amp; h-x diagram</title>
   <!-- ?v= is the app version (kept equal to package.json by the tests): a new release never mixes with cached old files -->
-  <link rel="stylesheet" href="css/style.css?v=1.5.0">
+  <link rel="stylesheet" href="css/style.css?v=1.6.0">
 </head>
 <body>
   <a class="skip-link" href="#chart-panel" data-i18n="skipToChart">Skip to chart</a>
@@ -35,6 +35,7 @@
     <aside>
       <section id="seq-section" aria-labelledby="seq-title">
         <h2 id="seq-title" data-i18n="seqListTitle">Sequences</h2>
+        <!-- PATTERN: row-list – see docs/PATTERN-row-list.md -->
         <ol id="seq-list" class="seq-list"></ol>
         <button id="btn-add-seq" type="button" class="primary add-seq" data-i18n="addSeq" data-i18n-title="addSeqTitle">+ Add sequence</button>
         <p class="msg" id="seq-msg"></p>
@@ -145,6 +146,9 @@
 
       <div class="toolbar">
         <div class="tb-group">
+          <button id="btn-calc" type="button" aria-haspopup="dialog" data-i18n="calcBtn" data-i18n-title="calcBtnTitle">Calculator</button>
+        </div>
+        <div class="tb-group">
           <button id="btn-undo" disabled aria-keyshortcuts="Control+Z" data-i18n="undo" data-i18n-title="undoTitle">Undo</button>
           <button id="btn-redo" disabled aria-keyshortcuts="Control+Y" data-i18n="redo" data-i18n-title="redoTitle">Redo</button>
         </div>
@@ -194,15 +198,26 @@
   </div>
   <footer class="app-foot" id="app-foot"></footer>
 
+  <dialog id="calc" class="calc" aria-labelledby="calc-title">
+    <div class="calc-head"><h2 id="calc-title" data-i18n="calcTitle">Calculator</h2>
+      <button type="button" id="calc-close" class="icon" data-i18n-title="calcClose" data-i18n-aria="calcClose">✕</button></div>
+    <div id="calc-body"></div>
+    <p class="msg" id="calc-msg" role="status"></p>
+    <p class="hint" data-i18n="calcHint"></p>
+    <div class="calc-foot"><button type="button" id="calc-use" data-i18n="calcUse">Add as start point of a new sequence</button>
+      <span class="hint" id="calc-note"></span></div>
+  </dialog>
+
   <div id="sr-status" class="sr-only" role="status" aria-live="polite"></div>
   <div id="sr-alert" class="sr-only" role="alert"></div>
   <div id="print-view"></div>
 
-  <script src="js/i18n.js?v=1.5.0"></script>
-  <script src="js/psychro.js?v=1.5.0"></script>
-  <script src="js/comfort.js?v=1.5.0"></script>
-  <script src="js/units.js?v=1.5.0"></script>
-  <script src="js/chart.js?v=1.5.0"></script>
-  <script src="js/app.js?v=1.5.0"></script>
+  <script src="js/i18n.js?v=1.6.0"></script>
+  <script src="js/psychro.js?v=1.6.0"></script>
+  <script src="js/calc.js?v=1.6.0"></script>
+  <script src="js/comfort.js?v=1.6.0"></script>
+  <script src="js/units.js?v=1.6.0"></script>
+  <script src="js/chart.js?v=1.6.0"></script>
+  <script src="js/app.js?v=1.6.0"></script>
 </body>
 </html>

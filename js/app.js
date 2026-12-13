@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.5.0';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.6.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -157,6 +157,7 @@
   }
 
   /* ---------- undo / redo (in memory, this session) ---------- */
+  /* PATTERN: row-list – history is tracked in save(): every change of the state JSON (minus VIEW_KEYS) becomes an undo step. */
   // view preferences are not project changes: switching language or chart tab is not undone
   const VIEW_KEYS = { lang: 0, chart: 0, numFmt: 0, printWhat: 0, printOrient: 0 };
   const histKey = st => JSON.stringify(Object.assign({}, st, VIEW_KEYS));
@@ -317,7 +318,8 @@
         const rhLim = own && !isAdpKey(st.key) ? seqRh(q) : 1;
         // a coil given by its ADP: draw the coil line on to the ADP
         const adp = own && isAdpKey(st.key) && isFinite(st.adp) ? { t: st.adp, W: P.wsat(st.adp, pressure()) } : null;
-        out.push({ a, b, color: c, rhLim, adp, seq: S.seqs.indexOf(q), dash });
+        // the line can be moved by the mouse, except the first one of a sequence (it starts at the free start point) and one that starts at a mixing point
+        out.push({ a, b, color: c, rhLim, adp, seq: S.seqs.indexOf(q), dash, drag: k >= 2 && !S.points[a].mix });
       }
     }
     return out;
@@ -923,6 +925,7 @@
     return { title: `<b>${esc(seqName(q))}</b>`, sub: esc(`${seqTypeName(q)} · ${tr('stepsCount')}: ${q.pts.length - 1} · ${flow}`), err: false };
   }
   const COPY_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3.5 10.5h-1v-8h8v1"/></svg>';
+  /* PATTERN: row-list – see docs/PATTERN-row-list.md. Rendering: icon button, row head, item row, group row, list. */
   /** Icon button: action, glyph, tooltip, accessible name. */
   const ib = (act, glyph, title, aria, cls, off) =>
     `<button type="button" class="icon${cls ? ' ' + cls : ''}" data-act="${act}" title="${escAttr(title)}" aria-label="${escAttr(aria)}"${off ? ' disabled' : ''}>${glyph}</button>`;
@@ -1090,6 +1093,7 @@
   }
 
   /* ---------- reading a row ---------- */
+  /* PATTERN: row-list – applyRow takes typed values while typing (throws a coded error, changes nothing); onListChange handles choices. */
   function readPair(body, fk, fv) {
     const k = fld(body, fk).value, v = parseNum(fld(body, fv).value);
     return { k, v: isFinite(v) ? fromDisp(k, v) : NaN };
@@ -1150,6 +1154,7 @@
   }
 
   /* ---------- list actions ---------- */
+  /* PATTERN: row-list – add, copy, delete, move; one delegated click listener; call restructured() after every change. */
   function addSequence(t, W) {
     const pt = addPoint(t, W, '');
     pt.keys = ['t', 'RH'];
@@ -1494,10 +1499,93 @@
   let suppressClick = false;
   let pickedAt = -1e9;   // time of the last point picked by a click (its click event is then ignored)
 
+  /**
+   * Dragging a process step point: only its target changes (t, W, φ, bypass factor, heat recovery efficiency), the point
+   * stays on its process. val for the pointer position d (SI), or NaN when the target has no meaning there.
+   */
+  function dragTarget(pt, prev, q, d) {
+    const st = pt.step, p = pressure(), Ws = P.wsat(d.t, p);
+    switch (st.key) {
+      case 't': case 'adpT': return d.t;
+      case 'W': return Math.max(0, d.W);
+      case 'RH': return Math.max(0.01, Math.min(1, P.relHum(d.t, Math.min(Math.max(0, d.W), Ws), p)));
+      case 'adpBf': {
+        const A = P.adpPoint(prev, st.adp, p), h0 = P.enthalpy(prev.t, prev.W), t = Math.min(prev.t, Math.max(A.t, d.t));
+        const bf = P.bisect(k => P.tFromHW(A.h + k * (h0 - A.h), A.W + k * (prev.W - A.W)) - t, 0, 1, 1e-12);
+        return Math.min(0.99, Math.max(0, bf));
+      }
+      case 'hrEff': {
+        if (!isFinite(st.tRef) || Math.abs(st.tRef - prev.t) < 1e-9) return NaN;
+        return Math.min(1, Math.max(0.01, (d.t - prev.t) / (st.tRef - prev.t)));
+      }
+    }
+    return NaN;
+  }
+  /** Set the target of a step to val; if the process cannot reach it, go as near as it can (bisection towards the old value). Returns false when nothing works. */
+  function setStepTarget(pt, prev, q, val) {
+    const st = pt.step, ok = v => { try { calcPoint(Object.assign({}, pt, { step: Object.assign({}, st, { val: v }) }), prev, q); return true; } catch (e) { return false; } };
+    if (ok(val)) { st.val = val; return true; }
+    let good = st.val, bad = val;
+    if (!ok(good)) return false;
+    for (let i = 0; i < 30; i++) { const m = (good + bad) / 2; if (ok(m)) good = m; else bad = m; }
+    st.val = good;
+    return true;
+  }
+  /** Round the target of a step to the number shown in its row (not a long fraction) if the process still works. */
+  function tidyTarget(pt) {
+    if (!pt || !pt.step) return;
+    const st = pt.step, r = fromDisp(st.key, +toDisp(st.key, st.val).toFixed(decOf(st.key)));
+    const q = seqOfPoint(pt.id), prev = ptById(q.pts[q.pts.indexOf(pt.id) - 1]);
+    if (r !== st.val) { const old = st.val; st.val = r; try { calcPoint(pt, prev, q); } catch (e) { st.val = old; } }
+  }
+  /** Put a point at the wanted state: a step point only along its target, a fixed state freely (kept on or below saturation). */
+  function placePoint(pt, want) {
+    if (pt.mix) return false;   // a mixture follows its streams
+    const q = seqOfPoint(pt.id);
+    if (pt.step) {
+      const prev = ptById(q.pts[q.pts.indexOf(pt.id) - 1]), v = dragTarget(pt, prev, q, want);
+      return isFinite(v) && setStepTarget(pt, prev, q, v);
+    }
+    pt.t = want.t; pt.W = Math.max(0, Math.min(want.W, P.wsat(want.t, pressure())));
+    delete pt.keys;
+    return true;
+  }
+  /**
+   * Moving a line (from point A to point B) by the pointer, which has moved from d0 to d: A is moved as when it is dragged
+   * (only along its target); B then goes where it keeps A→B in direction and length, as far as its own process allows.
+   */
+  function moveSegment(sd, d) {
+    const A = ptById(sd.aId), B = ptById(sd.bId);
+    if (!A || !B) return false;
+    const dt = d.t - sd.d0.t, dW = d.W - sd.d0.W;
+    const snap = [A, B].map(x => ({ x, t: x.t, W: x.W, val: x.step && x.step.val, keys: x.keys }));
+    const okA = placePoint(A, { t: sd.A0.t + dt, W: sd.A0.W + dW });
+    recalcAll();
+    const okB = placePoint(B, { t: A.t + (sd.B0.t - sd.A0.t), W: A.W + (sd.B0.W - sd.A0.W) });
+    recalcAll();
+    // the line stops when one of its ends would leave the chart
+    const r = S.range, out = x => x.t < r.tMin || x.t > r.tMax || x.W > r.Wmax;
+    if (out(A) || out(B)) {
+      for (const o of snap) { o.x.t = o.t; o.x.W = o.W; if (o.x.step) o.x.step.val = o.val; if (o.keys) o.x.keys = o.keys; }
+      recalcAll();
+      return false;
+    }
+    return okA || okB;
+  }
   function setupChartEvents() {
     const svg = $('chart');
     svg.addEventListener('pointerdown', e => {
       const c = e.target.closest && e.target.closest('circle.pt, circle.pt-hit');
+      const sh = !c && e.target.closest && e.target.closest('path.seg-hit');
+      if (sh && e.button === 0) {
+        const A = S.points[+sh.dataset.a], B = S.points[+sh.dataset.b], d0 = dataAt(e);
+        if (A && B && d0) {
+          drag = { seg: true, aId: A.id, bId: B.id, A0: { t: A.t, W: A.W }, B0: { t: B.t, W: B.W }, d0, idx: +sh.dataset.b, moved: false, x: e.clientX, y: e.clientY };
+          svg.setPointerCapture(e.pointerId);
+          e.preventDefault();
+          return;
+        }
+      }
       if (!c) {
         // empty plot area: a drag pans the temperature range, Shift + drag zooms into a rectangle
         if (!mapping || e.button !== 0) return;
@@ -1508,7 +1596,7 @@
       }
       const pd = S.points[+c.dataset.idx];
       if (!pd) return;
-      drag = { idx: +c.dataset.idx, id: pd.id, moved: false, hadStep: !!(pd.step || pd.mix), x: e.clientX, y: e.clientY };
+      drag = { idx: +c.dataset.idx, id: pd.id, moved: false, hadStep: !!(pd.step || pd.mix), byTarget: !!pd.step, x: e.clientX, y: e.clientY };
       svg.setPointerCapture(e.pointerId);
       e.preventDefault();
     });
@@ -1538,7 +1626,18 @@
       if (drag) {
         // a click with a small jitter is a click (it picks the point), not a drag
         if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
-        if (d) {
+        if (drag.seg) {
+          if (d && moveSegment(drag, d)) { drag.moved = true; renderChart(); }
+          const bp = ptById(drag.bId);
+          showTooltip(e, d && bp && { t: bp.t, W: bp.W });
+          return;
+        }
+        if (d && drag.byTarget) {
+          // a process step point moves only along its target (t: with the pointer's temperature, φ: with its humidity …)
+          const pt = ptById(drag.id), q = seqOfPoint(pt.id), prev = ptById(q.pts[q.pts.indexOf(pt.id) - 1]);
+          const v = dragTarget(pt, prev, q, d);
+          if (isFinite(v) && setStepTarget(pt, prev, q, v)) { drag.warn = recalcAll(); drag.moved = true; renderChart(); }
+        } else if (d) {
           const Ws = P.wsat(d.t, pressure());
           const W = Math.max(0, Math.min(d.W, Ws));
           drag.sat = d.W > Ws;   // the pointer is in the fog region: the point stays on the saturation curve
@@ -1569,15 +1668,28 @@
       if (!drag.moved && e.type === 'pointerup') {
         // pointer capture sends the click to the chart, not to the point: pick the point here
         pickedAt = performance.now();
-        const idx = drag.idx;
+        const idx = drag.idx;   // (a click on a line opens the row of the point it leads to)
         drag = null;
         revealPoint(idx);
         return;
       }
-      if (drag.moved) {
+      if (drag.moved && drag.seg) {
+        suppressClick = true;
+        const A = ptById(drag.aId), B = ptById(drag.bId);
+        tidyTarget(A); tidyTarget(B);
+        const w = recalcAll();
+        msg('chart-msg', [tr('msgDragLine', { a: name(idxOf(drag.aId)), b: name(idxOf(drag.bId)) })].concat(w).join(' '), !w.length);
+        restructured();
+        refresh();
+      } else if (drag.moved) {
         suppressClick = true;
         // tell the user what happened: a step point that is dragged keeps its place, not its recipe
-        const notes = drag.hadStep ? [tr('msgDragFixed', { n: name(drag.idx) })] : [];
+        const pt = ptById(drag.id);
+        let notes;
+        if (drag.byTarget && pt && pt.step) {
+          tidyTarget(pt);
+          notes = [tr('msgDragTarget', { n: name(drag.idx), s: stepText(pt) })];
+        } else notes = drag.hadStep ? [tr('msgDragFixed', { n: name(drag.idx) })] : [];
         if (drag.sat) notes.push(tr('msgDragSat', { n: name(drag.idx) }));
         msg('chart-msg', notes.concat(drag.warn || []).join(' '), !drag.sat && !(drag.warn && drag.warn.length));
         restructured();
@@ -2027,12 +2139,127 @@
     });
   }
 
+  /* ---------- calculator (dialog): the state from a temperature and one humidity ---------- */
+  /* The humidity you typed last is the "anchor"; a locked humidity is the anchor that stays when the temperature changes.
+     The other humidity fields are then results. Too much humidity is reduced to saturation (φ never above 100 %). */
+  const CALC_HUM = [['RH', 'pRH'], ['W', 'pW'], ['tdp', 'pTdp'], ['pv', 'calcPv'], ['twb', 'pTwb'], ['h', 'pH']];
+  const CALC_OUT = [['rho', 'cDens', 'dens', st => st.rho], ['v', 'cVol', 'vol', st => st.v], ['pws', 'calcPws', 'press', st => st.pws]];
+  const C = { p: null, t: 20, key: 'RH', val: 0.5, lock: null, res: null };
+  const cQty = k => ({ RH: null, W: 'hum', tdp: 'temp', twb: 'temp', pv: 'press', h: 'enth' }[k]);
+  const cShow = (k, si) => fmtInput(cQty(k) ? U.to(cQty(k), si) : si * 100, cQty(k) ? U.decimals(cQty(k)) : 1);
+  const cRead = (k, v) => (cQty(k) ? U.from(cQty(k), v) : v / 100);
+  const cUnit = k => (cQty(k) ? U.sym(cQty(k)) : '%');
+  const cLabel = k => tr(CALC_HUM.find(r => r[0] === k)[1]);
+  function calcMsg(text, ok, field) {
+    const m = $('calc-msg');
+    m.textContent = text || '';
+    m.classList.toggle('ok', !!ok);
+    $('calc-body').querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'));
+    if (text && !ok && field) { field.setAttribute('aria-invalid', 'true'); field.setAttribute('aria-describedby', 'calc-msg'); }
+  }
+  /** Write all results into the fields (except the one being typed in, unless it was changed by the calculation). */
+  function calcFill(skip) {
+    const r = C.res; if (!r) return;
+    const set = (id, text) => { const el = $(id); if (el && el !== skip) { if (el.tagName === 'OUTPUT') el.textContent = text; else el.value = text; } };
+    set('calc-p', fmtInput(U.to('press', C.p), U.decimals('press')));
+    set('calc-t', fmtInput(U.to('temp', C.t), U.decimals('temp')));
+    for (const [k] of CALC_HUM) set('calc-' + k, cShow(k, Calc.valueOf(k, r.state)));
+    for (const [k, , q, f] of CALC_OUT) set('calc-' + k, fmtInput(U.to(q, f(r.state)), U.decimals(q) + 1));
+    const diff = Math.abs(C.p - pressure()) > 1;
+    $('calc-note').textContent = diff ? tr('calcPressNote', { p: fmtInput(U.to('press', pressure()), U.decimals('press')) + ' ' + U.sym('press') }) : '';
+  }
+  /** Calculate from the anchor; show the results. Returns false (and a message) when the input cannot be used. */
+  function calcRun(field) {
+    try {
+      const r = Calc.stateFrom(C.t, C.key, C.val, C.p);
+      C.res = r;
+      if (r.clamped) {
+        C.val = r.val;
+        calcFill(null);
+        calcMsg(tr('calcClamped', { q: cLabel(C.key), v: cShow(C.key, r.val) + ' ' + cUnit(C.key) }), true);
+      } else { calcFill(field); calcMsg(''); }
+      return true;
+    } catch (e) { calcMsg(errText(e), false, field); return false; }
+  }
+  function calcBuild() {
+    const row = (id, label, unit, lockable, ro) => `<label for="calc-${id}">${esc(label)}</label>` +
+      (ro ? `<output id="calc-${id}" for="calc-p calc-t"></output>` : `<input id="calc-${id}" type="text" inputmode="decimal" autocomplete="off" data-ck="${id}">`) +
+      `<span class="unit">${esc(unit)}</span>` +
+      (lockable ? `<label class="lock"><input type="checkbox" data-lock="${id}" aria-label="${escAttr(tr('aCalcLock', { q: label }))}"> ${esc(tr('calcLockLbl'))}</label>` : '<span></span>');
+    $('calc-body').innerHTML = '<div class="calc-grid">' +
+      row('p', tr('calcPress'), U.sym('press'), false) + row('t', tr('calcTemp'), U.sym('temp'), false) +
+      `<h3>${esc(tr('calcHumTitle'))}</h3>` + CALC_HUM.map(([k, lk]) => row(k, tr(lk), cUnit(k), true)).join('') +
+      `<h3>${esc(tr('calcOutTitle'))}</h3>` + CALC_OUT.map(([k, lk, q]) => row(k, tr(lk), U.sym(q), false, true)).join('') + '</div>';
+    calcLockUi();
+  }
+  /** Lock checkboxes and read-only fields: with a lock, only the locked humidity can be typed. */
+  function calcLockUi() {
+    for (const [k] of CALC_HUM) {
+      const inp = $('calc-' + k), cb = $('calc-body').querySelector(`[data-lock="${k}"]`);
+      cb.checked = C.lock === k;
+      const ro = !!C.lock && C.lock !== k;
+      inp.readOnly = ro;
+      if (ro) inp.setAttribute('aria-readonly', 'true'); else inp.removeAttribute('aria-readonly');
+      inp.title = ro ? tr('calcRoTitle') : '';
+    }
+  }
+  function openCalc() {
+    if (C.p === null) C.p = pressure();
+    calcBuild();
+    calcRun(null);
+    const d = $('calc');
+    if (!d.open) d.showModal();
+    $('calc-t').focus();
+    $('calc-t').select();
+  }
+  function setupCalc() {
+    const body = $('calc-body');
+    $('btn-calc').addEventListener('click', openCalc);
+    $('calc-close').addEventListener('click', () => $('calc').close());
+    // a click on the backdrop closes the dialog
+    $('calc').addEventListener('click', e => { if (e.target === $('calc')) $('calc').close(); });
+    body.addEventListener('input', e => {
+      const el = e.target, k = el.dataset && el.dataset.ck;
+      if (!k || el.readOnly) return;
+      const v = parseNum(el.value);
+      if (!isFinite(v)) return;   // half-typed ("-", "2,"): wait for more, the message comes when the field is left
+      if (k === 'p') {
+        const si = U.from('press', v);
+        if (!(si >= 30000 && si <= 120000)) { calcMsg(tr('errP'), false, el); return; }
+        C.p = si;
+      } else if (k === 't') C.t = U.from('temp', v);
+      else { C.key = k; C.val = cRead(k, v); }
+      calcRun(el);
+    });
+    body.addEventListener('change', e => {
+      const el = e.target;
+      if (el.dataset && el.dataset.lock) {
+        const k = el.dataset.lock;
+        C.lock = el.checked ? k : null;
+        if (el.checked && C.res) { C.key = k; C.val = Calc.valueOf(k, C.res.state); }   // keep what is shown now
+        calcLockUi();
+        return;
+      }
+      if (!el.dataset || !el.dataset.ck || el.readOnly) return;
+      if (!isFinite(parseNum(el.value))) { calcMsg(tr('errNumbers'), false, el); return; }
+      calcFill(null);   // tidy display of what was typed
+    });
+    body.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); e.target.blur(); } });
+    $('calc-use').addEventListener('click', () => {
+      if (!C.res) return;
+      const { t, W } = C.res;
+      $('calc').close();
+      addSequence(t, W);
+    });
+  }
+
   /* ---------- init ---------- */
   S.seqs.forEach(q => { q.flow.kind = U.def('flow').kind; });
   recalcAll();
   setupFolds();
   wire();
   setupChartEvents();
+  setupCalc();
   applyLanguage();
   refresh();
 })();
