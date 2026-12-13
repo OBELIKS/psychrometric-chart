@@ -91,9 +91,20 @@
     return boilT;
   }
 
+  /**
+   * Thermodynamic wet bulb [°C]. The ASHRAE equations for a wet wick (twb ≥ 0) and an iced wick
+   * (twb < 0) do not join at 0 °C, so for some cold, dry states both give a root. The wet-wick
+   * (water) root is always preferred then, so the result is consistent; the ice root is used only when there is no other.
+   */
   function wetBulb(t, W, p) {
     const hi = Math.min(t + 1, boilingPoint(p) - 1e-3);
-    return bisect(twb => wFromWetBulb(t, twb, p) - W, -150, hi, 1e-9);
+    const f = twb => wFromWetBulb(t, twb, p) - W;
+    if (hi >= 0 && f(0) <= 0) {
+      const r = bisect(f, 0, hi, 1e-9);
+      if (isFinite(r)) return r;
+    }
+    const r = bisect(f, -150, Math.min(hi, -1e-12), 1e-9);
+    return isFinite(r) ? r : bisect(f, -150, hi, 1e-9);
   }
 
   /** All properties of a state given dry bulb t and humidity ratio W. */

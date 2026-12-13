@@ -34,7 +34,8 @@
       W = val;
     } else if (key === 'pv') {
       if (val < 0) throw solveError('errNegative', 'Resulting humidity ratio is negative – check the values.');
-      W = P.wFromPw(val, p);
+      // at or above the total pressure the formula gives an infinite or negative x: that is saturation
+      W = val >= p ? Infinity : P.wFromPw(val, p);
     } else {
       try { W = P.solve('t', t, key, val, p).W; }
       catch (e) {
