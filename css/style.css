@@ -204,7 +204,7 @@ dialog.calc::backdrop { background: rgba(20, 26, 34, .45); }
 /* print / PDF */
 #print-view { display: none; }
 @media print {
-  @page { size: A4 landscape; margin: 10mm; }
+  @page { size: A4 landscape; margin: 15mm 15mm 18mm; }
   body > header, body > .layout, body > .app-foot { display: none !important; }
   body { background: #fff; }
   #print-view { display: block; font-size: 9pt; color: #000; }
@@ -217,18 +217,17 @@ dialog.calc::backdrop { background: rgba(20, 26, 34, .45); }
   #print-view.pv-has-co .pv-kv { margin-left: auto; }
   #print-view .pv-kv th, #print-view .pv-kv td { border: 0; padding: 0 0 0 3mm; text-align: left; font-weight: 400; }
   #print-view .pv-kv th { color: #555; padding-left: 0; }
-  #print-view .pv-head + .pv-chart svg { max-height: 160mm; }
-  #print-view.pv-has-co .pv-head + .pv-chart svg { max-height: 150mm; }
-  #print-view.pv-portrait.pv-has-co .pv-chart svg { max-height: 116mm; }
-  #print-view h1 { font-size: 14pt; margin: 0; }
+  #print-view .pv-head + .pv-chart svg { max-height: 151mm; }
+  #print-view.pv-has-co .pv-head + .pv-chart svg { max-height: 141mm; }
+    #print-view h1 { font-size: 14pt; margin: 0; }
   #print-view h2 { font-size: 11pt; margin: 4mm 0 1mm; }
   #print-view p { margin: 0 0 2mm; }
-  #print-view .pv-chart svg { display: block; width: 100%; height: auto; max-height: 172mm; }
+  #print-view .pv-chart svg { display: block; width: 100%; height: auto; max-height: 163mm; }
   #print-view .pv-break { break-before: page; }
   /* portrait: a chart is half a page high, so two charts share a page and the tables follow without a page break */
   #print-view.pv-portrait .pv-break { break-before: auto; }
   #print-view.pv-portrait .pv-chart { break-inside: avoid; }
-  #print-view.pv-portrait .pv-chart svg { max-height: 124mm; }
+  #print-view.pv-portrait .pv-chart svg { max-height: 106mm; }   /* two charts and the header fit on page 1 */
   #print-view .pv-seq { break-inside: avoid; }
   #print-view table { border-collapse: collapse; width: 100%; font-size: 8pt; }
   #print-view th, #print-view td { border: 1px solid #bbb; padding: 1mm 1.5mm; text-align: right; }

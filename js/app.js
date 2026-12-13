@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.6.3';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.7.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -530,7 +530,7 @@
     const css = v => '"' + String(v).replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ') + '"';
     const projTxt = [S.project, S.doc.no].filter(Boolean).join(' · ');
     const box = 'font: 8pt Arial, Helvetica, sans-serif; color: #444;';
-    ps.textContent = `@page { size: A4 ${S.printOrient}; margin: 10mm 10mm 14mm;` +
+    ps.textContent = `@page { size: A4 ${S.printOrient}; margin: 15mm 15mm 18mm;` +
       ` @bottom-left { content: ${css(CO.footer)}; ${box} text-align: left; vertical-align: middle; }` +
       ` @bottom-center { content: ${css(projTxt)}; ${box} vertical-align: middle; }` +
       ` @bottom-right { content: ${css(tr('pageOf', { d: today() }))} counter(page) " / " counter(pages); ${box} text-align: right; vertical-align: middle; } }`;
@@ -579,9 +579,46 @@
       svg.setAttribute('viewBox', `0 0 ${Chart.VW} ${Chart.VH}`);
     }
   }
-  function printPdf() {
+  function printView() {
     buildPrintView();
     window.print();
+  }
+  /* PDF file directly (no print dialog): the libraries are loaded on the first use only */
+  const PDF_LIBS = ['vendor/jspdf.umd.min.js', 'vendor/svg2pdf.umd.min.js', 'vendor/jspdf.plugin.autotable.min.js', 'vendor/pdf-fonts.js', 'pdf.js'];
+  let pdfLibs = null;
+  function loadPdfLibs() {
+    if (!pdfLibs) {
+      pdfLibs = PDF_LIBS.reduce((pr, f) => pr.then(() => new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = `js/${f}?v=${VERSION}`;
+        s.onload = res;
+        s.onerror = () => rej(new Error(f));
+        document.head.appendChild(s);
+      })), Promise.resolve()).catch(e => { pdfLibs = null; throw e; });
+    }
+    return pdfLibs;
+  }
+  async function exportPdf() {
+    const btn = $('btn-pdf');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = tr('pdfBusy');
+    try {
+      await loadPdfLibs();
+      buildPrintView();
+      await PdfExport.create({
+        view: $('print-view'), orient: S.printOrient,
+        title: S.project || tr('appTitle'), author: CO.name || tr('appTitle'),
+        footer: { left: CO.footer, center: [S.project, S.doc.no].filter(Boolean).join(' · '), right: tr('pageOf', { d: today() }) },
+        fileName: fileSlug('psychrometric-chart') + '.pdf',
+      });
+    } catch (e) {
+      alert(tr('pdfErr', { e: e && e.message ? e.message : String(e) }));
+    } finally {
+      $('print-view').innerHTML = '';
+      btn.disabled = false;
+      btn.textContent = tr('pdfBtn');
+    }
   }
 
   /* ---------- controls: units ---------- */
@@ -2053,7 +2090,8 @@
 
     $('btn-svg').addEventListener('click', () => download(new Blob([svgString()], { type: 'image/svg+xml' }), fileBase() + '.svg'));
     $('btn-png').addEventListener('click', exportPNG);
-    $('btn-print').addEventListener('click', printPdf);
+    $('btn-print').addEventListener('click', printView);
+    $('btn-pdf').addEventListener('click', exportPdf);
     $('print-what').addEventListener('change', () => { S.printWhat = $('print-what').value; save(); });
     $('print-orient').addEventListener('change', () => { S.printOrient = $('print-orient').value; save(); });
     window.addEventListener('beforeprint', () => { if (!$('print-view').innerHTML) buildPrintView(); });

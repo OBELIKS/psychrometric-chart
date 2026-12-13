@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Psychrometric chart &amp; h-x diagram</title>
   <!-- ?v= is the app version (kept equal to package.json by the tests): a new release never mixes with cached old files -->
-  <link rel="stylesheet" href="css/style.css?v=1.6.3">
+  <link rel="stylesheet" href="css/style.css?v=1.7.0">
 </head>
 <body>
   <a class="skip-link" href="#chart-panel" data-i18n="skipToChart">Skip to chart</a>
@@ -175,7 +175,8 @@
               <option value="landscape" data-i18n="printLandscape">A4 landscape</option>
               <option value="portrait" data-i18n="printPortrait">A4 portrait</option>
             </select>
-            <button id="btn-print" data-i18n="printPdf" data-i18n-title="printPdfTitle">Print / PDF</button>
+            <button id="btn-print" data-i18n="printBtn" data-i18n-title="printBtnTitle">Print</button>
+            <button id="btn-pdf" data-i18n="pdfBtn" data-i18n-title="pdfBtnTitle">PDF</button>
           </span>
         </div>
         <div class="tb-group tb-danger">
@@ -212,12 +213,12 @@
   <div id="sr-alert" class="sr-only" role="alert"></div>
   <div id="print-view"></div>
 
-  <script src="js/i18n.js?v=1.6.3"></script>
-  <script src="js/psychro.js?v=1.6.3"></script>
-  <script src="js/calc.js?v=1.6.3"></script>
-  <script src="js/comfort.js?v=1.6.3"></script>
-  <script src="js/units.js?v=1.6.3"></script>
-  <script src="js/chart.js?v=1.6.3"></script>
-  <script src="js/app.js?v=1.6.3"></script>
+  <script src="js/i18n.js?v=1.7.0"></script>
+  <script src="js/psychro.js?v=1.7.0"></script>
+  <script src="js/calc.js?v=1.7.0"></script>
+  <script src="js/comfort.js?v=1.7.0"></script>
+  <script src="js/units.js?v=1.7.0"></script>
+  <script src="js/chart.js?v=1.7.0"></script>
+  <script src="js/app.js?v=1.7.0"></script>
 </body>
 </html>
