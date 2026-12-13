@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.6.1';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.6.2';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -2141,10 +2141,12 @@
 
   /* ---------- calculator (dialog): the state from a temperature and one humidity ---------- */
   /* The humidity you typed last is the "anchor"; a locked humidity is the anchor that stays when the temperature changes.
-     The other humidity fields are then results. Too much humidity is reduced to saturation (φ never above 100 %). */
+     The other humidity fields are then results. Too much humidity is reduced to saturation (φ never above 100 %);
+     the reduction is kept only when the field is left, so a half-typed temperature ("3" on the way to "30") changes nothing.
+     With a lock, typing another humidity (C.by) keeps the locked one and calculates the temperature. */
   const CALC_HUM = [['RH', 'pRH'], ['W', 'pW'], ['tdp', 'pTdp'], ['pv', 'calcPv'], ['twb', 'pTwb'], ['h', 'pH']];
   const CALC_OUT = [['rho', 'cDens', 'dens', st => st.rho], ['v', 'cVol', 'vol', st => st.v], ['pws', 'calcPws', 'press', st => st.pws]];
-  const C = { p: null, t: 20, key: 'RH', val: 0.5, lock: null, res: null };
+  const C = { p: null, t: 20, key: 'RH', val: 0.5, lock: null, by: null, res: null };
   const cQty = k => ({ RH: null, W: 'hum', tdp: 'temp', twb: 'temp', pv: 'press', h: 'enth' }[k]);
   const cShow = (k, si) => fmtInput(cQty(k) ? U.to(cQty(k), si) : si * 100, cQty(k) ? U.decimals(cQty(k)) : 1);
   const cRead = (k, v) => (cQty(k) ? U.from(cQty(k), v) : v / 100);
@@ -2171,13 +2173,18 @@
   /** Calculate from the anchor; show the results. Returns false (and a message) when the input cannot be used. */
   function calcRun(field) {
     try {
+      if (C.by) {
+        const r = Calc.stateFromPair(C.key, C.val, C.by.k, C.by.val, C.p);
+        C.t = r.t;
+        C.res = Object.assign(r, { val: C.val, clamped: false });
+        calcFill(field); calcMsg('');
+        return true;
+      }
       const r = Calc.stateFrom(C.t, C.key, C.val, C.p);
       C.res = r;
-      if (r.clamped) {
-        C.val = r.val;
-        calcFill(null);
-        calcMsg(tr('calcClamped', { q: cLabel(C.key), v: cShow(C.key, r.val) + ' ' + cUnit(C.key) }), true);
-      } else { calcFill(field); calcMsg(''); }
+      // the field being typed in is never rewritten while typing; the anchor keeps the typed value until the field is left
+      calcFill(field);
+      calcMsg(r.clamped ? tr('calcClamped', { q: cLabel(C.key), v: cShow(C.key, r.val) + ' ' + cUnit(C.key) }) : '', r.clamped);
       return true;
     } catch (e) { calcMsg(errText(e), false, field); return false; }
   }
@@ -2192,15 +2199,12 @@
       `<h3>${esc(tr('calcOutTitle'))}</h3>` + CALC_OUT.map(([k, lk, q]) => row(k, tr(lk), U.sym(q), false, true)).join('') + '</div>';
     calcLockUi();
   }
-  /** Lock checkboxes and read-only fields: with a lock, only the locked humidity can be typed. */
+  /** Lock checkboxes; with a lock, the other humidity fields set the temperature (hint in their title). */
   function calcLockUi() {
     for (const [k] of CALC_HUM) {
       const inp = $('calc-' + k), cb = $('calc-body').querySelector(`[data-lock="${k}"]`);
       cb.checked = C.lock === k;
-      const ro = !!C.lock && C.lock !== k;
-      inp.readOnly = ro;
-      if (ro) inp.setAttribute('aria-readonly', 'true'); else inp.removeAttribute('aria-readonly');
-      inp.title = ro ? tr('calcRoTitle') : '';
+      inp.title = C.lock && C.lock !== k ? tr('calcByTitle', { q: cLabel(C.lock) }) : '';
     }
   }
   function openCalc() {
@@ -2220,15 +2224,16 @@
     $('calc').addEventListener('click', e => { if (e.target === $('calc')) $('calc').close(); });
     body.addEventListener('input', e => {
       const el = e.target, k = el.dataset && el.dataset.ck;
-      if (!k || el.readOnly) return;
+      if (!k) return;
       const v = parseNum(el.value);
       if (!isFinite(v)) return;   // half-typed ("-", "2,"): wait for more, the message comes when the field is left
       if (k === 'p') {
         const si = U.from('press', v);
         if (!(si >= 30000 && si <= 120000)) { calcMsg(tr('errP'), false, el); return; }
         C.p = si;
-      } else if (k === 't') C.t = U.from('temp', v);
-      else { C.key = k; C.val = cRead(k, v); }
+      } else if (k === 't') { C.t = U.from('temp', v); C.by = null; }
+      else if (C.lock && k !== C.lock) C.by = { k, val: cRead(k, v) };   // locked humidity stays, the temperature follows
+      else { C.key = k; C.val = cRead(k, v); C.by = null; }
       calcRun(el);
     });
     body.addEventListener('change', e => {
@@ -2236,12 +2241,14 @@
       if (el.dataset && el.dataset.lock) {
         const k = el.dataset.lock;
         C.lock = el.checked ? k : null;
+        C.by = null;
         if (el.checked && C.res) { C.key = k; C.val = Calc.valueOf(k, C.res.state); }   // keep what is shown now
         calcLockUi();
         return;
       }
-      if (!el.dataset || !el.dataset.ck || el.readOnly) return;
+      if (!el.dataset || !el.dataset.ck) return;
       if (!isFinite(parseNum(el.value))) { calcMsg(tr('errNumbers'), false, el); return; }
+      if (C.res && C.res.clamped) C.val = C.res.val;   // the typing is finished: keep the reduced value
       calcFill(null);   // tidy display of what was typed
     });
     body.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); e.target.blur(); } });
