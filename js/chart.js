@@ -168,7 +168,7 @@
     return {
       type: 'psy',
       xy: (t, W) => [X(t), Y(W)],
-      xyWH: (W, h) => [X(P.tFromHW(h, W)), Y(W)],
+      xyWH: (W, h) => [X(P.tFromHWp(h, W, o.p)), Y(W)],
       inv(x, y) {
         const t = tMin + (x - M.l) / PW * (tMax - tMin);
         const W = (M.t + PH - y) / PH * Wmax;
@@ -185,13 +185,13 @@
     const xyWH = (W, h) => [X(W), Y(h - 2501 * W)];
     return {
       type: 'hx', yMin, yMax,
-      xy: (t, W) => xyWH(W, P.enthalpy(t, W)),
+      xy: (t, W) => xyWH(W, P.hTotal(t, W, o.p)),   // a fog state lies on its fog isotherm
       xyWH,
       inv(x, y) {
         const W = (x - M.l) / PW * Wmax;
         const yy = yMin + (M.t + PH - y) / PH * (yMax - yMin);
         const h = yy + 2501 * W;
-        return { t: P.tFromHW(h, W), W, h };
+        return { t: P.tFromHWp(h, W, o.p), W, h };
       },
     };
   }
@@ -523,7 +523,7 @@
         const rays = new Map();   // key: where the ray meets the edge scale
         for (const sg of opts.segments || []) {
           const a = pts0[sg.a], b = pts0[sg.b];
-          const dh = P.enthalpy(b.t, b.W) - P.enthalpy(a.t, a.W), dWp = b.W - a.W;
+          const dh = P.hTotal(b.t, b.W, p) - P.hTotal(a.t, a.W, p), dWp = b.W - a.W;
           if (Math.abs(dh) < 1e-9 && Math.abs(dWp) < 1e-12) continue;
           const q = Math.abs(dWp) > 1e-12 ? dh / dWp : (dh > 0 ? Infinity : -Infinity);
           const d = isFinite(q) ? dirOf(q) : dirOf(Infinity, Math.sign(dh));

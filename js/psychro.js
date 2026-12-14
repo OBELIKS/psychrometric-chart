@@ -70,6 +70,24 @@
   /** Enthalpy of condensed water [kJ/kg]: liquid above 0 °C, ice below. */
   const hCondensate = t => (t >= 0 ? 4.186 * t : -333.4 + 2.1 * t);
 
+  /**
+   * Fog region: air with more water than it can hold (x > x_s). The air is saturated, the rest is liquid
+   * (ice below 0 °C) water in the air (fog). W is always the total water per kg of dry air.
+   */
+  const liquid = (t, W, p) => Math.max(0, W - wsat(t, p));
+  /** Enthalpy [kJ/kg dry air] of any state, also in the fog region (saturated air + liquid water or ice). */
+  function hTotal(t, W, p) {
+    const Ws = wsat(t, p);
+    return W > Ws ? enthalpy(t, Ws) + (W - Ws) * hCondensate(t) : enthalpy(t, W);
+  }
+  /** Temperature from enthalpy and humidity ratio, also in the fog region (on the fog isotherm). */
+  function tFromHWp(h, W, p) {
+    const t = tFromHW(h, W);
+    if (!(W > wsat(t, p))) return t;
+    // condensing releases heat: the fog state lies between this t and the dew point of x (hTotal rises with t)
+    return bisect(x => hTotal(x, W, p) - h, t, dewPoint(W, p), 1e-9);
+  }
+
   /** Humidity ratio from dry bulb and thermodynamic wet bulb (ASHRAE eq. 33/35). */
   function wFromWetBulb(t, twb, p) {
     const Wsw = wsat(twb, p);
@@ -109,7 +127,12 @@
 
   /** All properties of a state given dry bulb t and humidity ratio W. */
   function state(t, W, p) {
-    const ps = pws(t);
+    const ps = pws(t), Ws = wsat(t, p);
+    if (W > Ws) {
+      // fog: saturated air with liquid water (ice) in it; the volume of the droplets is neglected
+      const v = specVolume(t, Ws, p);
+      return { t, W, p, RH: 1, h: hTotal(t, W, p), twb: t, tdp: t, v, rho: (1 + W) / v, pw: ps, pws: ps, Ws, liq: W - Ws };
+    }
     const pw = pwFromW(W, p);
     const v = specVolume(t, W, p);
     return {
@@ -122,7 +145,8 @@
       rho: (1 + W) / v,
       pw,
       pws: ps,
-      Ws: wsat(t, p),
+      Ws,
+      liq: 0,
     };
   }
 
@@ -157,7 +181,7 @@
   /** t from known W and one other property (RH, h, twb). */
   function tGivenW(W, key, val, p) {
     switch (key) {
-      case 'h': return tFromHW(val, W);
+      case 'h': return tFromHWp(val, W, p);
       case 'RH': return bisect(t => relHum(t, W, p) - val, -100, 200, 1e-9);
       case 'twb': return bisect(t => wetBulb(t, W, p) - val, dewPoint(W, p) - 1e-6, 250, 1e-9);
     }
@@ -205,7 +229,9 @@
     if (!isFinite(t) || !isFinite(W)) throw solveError('errNoState', 'No state found for this combination.');
     if (W < -1e-9) throw solveError('errNegative', 'Resulting humidity ratio is negative – check the values.');
     W = Math.max(W, 0);
-    if (W > wsat(t, p) * (1 + 1e-6)) throw solveError('errSupersat', 'State is supersaturated (RH > 100 %).');
+    // fog states (x above saturation) are defined by t and x or by x and h; the other pairs reach only up to saturation
+    const fogOk = (a === 'W' && (b === 't' || b === 'h')) || (b === 'W' && (a === 't' || a === 'h'));
+    if (!fogOk && W > wsat(t, p) * (1 + 1e-6)) throw solveError('errSupersat', 'State is supersaturated (RH > 100 %).');
     checkRange(t);
     return { t, W };
   }
@@ -244,7 +270,8 @@
    * (extract air) o = {t, W}. opts: etaX humidity efficiency (0 = sensible only), basis 'real' (efficiencies at the
    * real flows) or 'equal' (given at equal flows, corrected with hx = 'counter' | 'cross' | 'wheel'), mS, mE dry-air
    * mass flows of supply and extract air [kg/s] (missing: equal). Returns {t, W, etaT, etaX, out: {t, W}} – out is
-   * the state in which the extract air leaves (energy and moisture balance; a supersaturated one means condensation).
+   * the state in which the extract air leaves (energy and moisture balance). Air cooled below its dew point leaves
+   * as fog: condS, condE are its liquid water (condensate) [kg per kg of dry air] of the supply and of the extract air.
    */
   function heatRecovery(from, etaT, o, p, opts) {
     const op = opts || {};
@@ -261,8 +288,11 @@
     }
     const t = from.t + eT * (o.t - from.t), W = from.W + eX * (o.W - from.W);
     const r = flows ? op.mS / op.mE : 1;   // supply : extract
-    const out = { t: o.t - r * cpS / cpE * (t - from.t), W: o.W - r * (W - from.W) };
-    return { t, W, etaT: eT, etaX: eX, out };
+    // extract air: energy balance (with the enthalpy of liquid water in fog states) and moisture balance
+    const hE = hTotal(o.t, o.W, p) - r * (hTotal(t, W, p) - hTotal(from.t, from.W, p)), WE = o.W - r * (W - from.W);
+    const out = { t: tFromHWp(hE, WE, p), W: WE };
+    // air cooled below its dew point leaves as fog: the liquid water [kg/kg dry air] is the condensate
+    return { t, W, etaT: eT, etaX: eX, out, condS: liquid(t, W, p), condE: liquid(out.t, WE, p) };
   }
 
   /**
@@ -287,7 +317,7 @@
     const t0 = from.t, W0 = from.W;
     const rhMax = opts && isFinite(opts.rhMax) ? opts.rhMax : 1;
     if (!(rhMax > 0 && rhMax <= 1 + 1e-9)) throw solveError('errRhMaxRange', 'The maximum φ at the coil outlet must be between 0 and 100 %.');
-    const rh0 = relHum(t0, W0, p), h0 = enthalpy(t0, W0);
+    const rh0 = relHum(t0, W0, p), h0 = hTotal(t0, W0, p);
     const tolT = 1e-9, tolW = 1e-12;
     const dirErr = () => solveError('errProcDir', 'The target is in the wrong direction for this process.');
     const keyErr = () => solveError('errProcKey', 'This target is not available for this process.');
@@ -348,8 +378,13 @@
         if (W < W0 - tolW) throw dirErr();
         break;
       case 'adiabatic':
-        if (key === 't') { if (val > t0 + tolT) throw dirErr(); t = val; W = (h0 - 1.006 * t) / (2501 + 1.86 * t); }
-        else if (key === 'W') { if (val < W0 - tolW) throw dirErr(); W = val; t = tFromHW(h0, W); }
+        if (key === 't') {
+          if (val > t0 + tolT) throw dirErr();
+          t = val; W = (h0 - 1.006 * t) / (2501 + 1.86 * t);
+          // below the adiabatic saturation temperature: not reachable (the fog isotherms run almost along h = const.)
+          if (W > wsat(t, p) * (1 + 1e-6)) throw solveError('errSupersat', 'State is supersaturated (RH > 100 %).');
+        }
+        else if (key === 'W') { if (val < W0 - tolW) throw dirErr(); W = val; t = tFromHWp(h0, W, p); }
         else if (key === 'RH') { if (val < rh0 - 1e-9) throw dirErr(); ({ t, W } = solve('h', h0, 'RH', val, p)); }
         else throw keyErr();
         break;
@@ -358,8 +393,7 @@
     }
     if (!isFinite(t) || !isFinite(W)) throw solveError('errNoState', 'No state found for this combination.');
     if (W < -tolW) throw solveError('errNegative', 'Resulting humidity ratio is negative – check the values.');
-    if (W > wsat(t, p) * (1 + 1e-6)) throw solveError('errSupersat', 'State is supersaturated (RH > 100 %).');
-    checkRange(t);
+    checkRange(t);   // above saturation the result is a fog state
     return { t, W: Math.max(W, 0) };
   }
 
@@ -389,6 +423,7 @@
    * straight line a → b itself crosses the saturation curve (no straight coil line reaches b).
    */
   function coilADP(a, b, p) {
+    if (a.W > wsat(a.t, p) || b.W > wsat(b.t, p) * (1 + 1e-9)) return null;   // fog: no coil line
     const ha = enthalpy(a.t, a.W), hb = enthalpy(b.t, b.W);
     if (!(b.W < a.W - 1e-7) || !(hb < ha)) return null;
     const at = k => { const W = a.W + (b.W - a.W) * k, h = ha + (hb - ha) * k; return { W, t: tFromHW(h, W) }; };
@@ -449,6 +484,13 @@
       }
     };
     const straight = () => { const out = [{ t: a.t, W: a.W }]; sampleLine(a.W, ha, b.W, hb, 12, out); return out; };
+    if (a.W > wsat(a.t, p) * (1 + 1e-9) || b.W > wsat(b.t, p) * (1 + 1e-9)) {
+      // a fog state at one end: straight line in (x, h) with the enthalpy of the liquid water, through the fog region
+      const hA = hTotal(a.t, a.W, p), hB = hTotal(b.t, b.W, p), out = [{ t: a.t, W: a.W }];
+      for (let i = 1; i <= 24; i++) { const k = i / 24, W = a.W + (b.W - a.W) * k; out.push({ t: tFromHWp(hA + (hB - hA) * k, W, p), W }); }
+      out[out.length - 1] = { t: b.t, W: b.W };
+      return out;
+    }
     if (Math.abs(a.W - b.W) < 1e-9) return straight();   // constant x never crosses a φ curve
     // Is the straight line valid?
     let ok = true;
@@ -506,9 +548,9 @@
   function mix(s1, s2, m1, m2, p) {
     const m = m1 + m2;
     const W = (m1 * s1.W + m2 * s2.W) / m;
-    const h = (m1 * enthalpy(s1.t, s1.W) + m2 * enthalpy(s2.t, s2.W)) / m;
-    const t = tFromHW(h, W);
-    return { t, W, h, fog: W > wsat(t, p) * (1 + 1e-6) };
+    const h = (m1 * hTotal(s1.t, s1.W, p) + m2 * hTotal(s2.t, s2.W, p)) / m;
+    const t = tFromHWp(h, W, p);
+    return { t, W, h, fog: W > wsat(t, p) * (1 + 1e-6) };   // fog: the mixture contains liquid water
   }
 
   const api = {
@@ -516,7 +558,7 @@
     pws, tsatFromP, pressureFromAltitude, altitudeFromPressure,
     wFromPw, pwFromW, wsat, enthalpy, tFromHW, specVolume, density, relHum,
     dewPoint, wFromRH, wFromWetBulb, tOnWetBulbLine, wetBulb, hCondensate, adpPoint, coilADP,
-    hxEffectiveness, hrRealEff, heatRecovery,
+    hxEffectiveness, hrRealEff, heatRecovery, liquid, hTotal, tFromHWp,
     state, solve, mix, bisect, processStep, classify, processPath,
   };
 

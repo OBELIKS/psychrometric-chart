@@ -200,6 +200,11 @@ dialog.calc::backdrop { background: rgba(20, 26, 34, .45); }
 .calc-grid .lock { display: inline-flex; gap: 4px; align-items: center; font-size: var(--fs-xs); color: var(--muted); }
 .calc-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .calc-foot .hint { margin: 0; flex: 1; min-width: 160px; }
+/* the dialog never changes its size: the message and the pressure note keep the space of their longest text
+   (measured: message 3 lines on a phone, 2 wider; note up to 3 lines beside the button) */
+#calc-msg { line-height: 1.2; min-height: 3.6em; }
+@media (min-width: 600px) { #calc-msg { min-height: 2.4em; } }
+#calc-note { line-height: 1.2; min-height: 3.6em; display: flex; align-items: center; }
 
 /* print / PDF */
 #print-view { display: none; }
@@ -272,6 +277,7 @@ button.link { border: 0; background: none; padding: 1px 4px; color: var(--accent
 @media (prefers-reduced-motion: reduce) { .pt-row.flash { animation: none; } button.icon.exp { transition: none; } }
 .warn { color: var(--danger); }
 #pts-table tr.stale td { color: var(--muted); }
+#pts-table .fog-note { color: var(--muted); font-size: .85em; }
 .row-body .hint { margin-bottom: 8px; }
 textarea { resize: vertical; line-height: 1.35; }
 input[type=text]:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }

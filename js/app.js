@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.8.0';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.9.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -382,7 +382,7 @@
       const cells = cols.map(([, k, qq]) => `<td>${qq ? fmt(U.to(qq, s[k]), U.decimals(qq)) : fmt(s.RH * 100, 1)}</td>`).join('');
       return `<tr data-idx="${i}"${ptErr.has(pt.id) ? ' class="stale"' : ''}><td><button type="button" class="small link" data-act="open" title="${escAttr(tr('openPt'))}" aria-label="${escAttr(tr('aOpenPt', { n: name(i) }))}">` +
         `<span class="swatch" style="background:${c}"></span>${esc(name(i))}</button></td>` +
-        `<td>${ptErr.has(pt.id) ? `<span class="warn" title="${escAttr(ptErr.get(pt.id))}">⚠ ${esc(tr('notCalc'))}</span> ` : ''}${esc(pt.name || '')}</td>` +
+        `<td>${ptErr.has(pt.id) ? `<span class="warn" title="${escAttr(ptErr.get(pt.id))}">⚠ ${esc(tr('notCalc'))}</span> ` : ''}${esc(pt.name || '')}${s.liq >= FOG_MIN ? ` <span class="fog-note">${esc(fogTxt(s))}</span>` : ''}</td>` +
         `<td>${q ? esc(seqName(q)) + (pt.aux ? ' – ' + esc(tr('mixStreamShort')) : '') : ''}</td>${cells}</tr>`;
     }).join('');
     $('no-points').hidden = S.points.some(pt => !pt.deco);
@@ -406,19 +406,21 @@
 
   /** Name of the process a → b in the tables: heat recovery by its step type, all others by what the air does. */
   const procName = (a, b) => (b.step && b.step.type === 'hr' ? tr('btnHr') : tr('k_' + P.classify(a, b)));
+  /** Does a → b have a coil ADP? Only a cooling & dehumidifying process that is not heat recovery or mixing. */
+  const isCoil = (a, b) => !b.mix && !(b.step && b.step.type === 'hr') && P.classify(a, b) === 'coolDehum';
   /** ADP and bypass factor cells of a process a → b (only for cooling & dehumidifying). */
   function adpCells(a, b) {
-    if (P.classify(a, b) !== 'coolDehum') return '<td></td><td></td>';
+    if (!isCoil(a, b)) return '<td></td><td></td>';
     const c = P.coilADP(a, b, pressure());
     if (!c) return `<td title="${escAttr(tr('adpNone'))}">–</td><td title="${escAttr(tr('adpNone'))}">–</td>`;
     return `<td>${fmt(U.to('temp', c.t), 1)}</td><td>${fmt(c.bf, 2)}</td>`;
   }
   function processTable(q, m) {
-    const hasFlow = isFinite(m);
+    const hasFlow = isFinite(m), p = pressure();
     const pu = U.sym('power'), pd = U.decimals('power');
     const pairs = [];
     for (let k = 1; k < q.pts.length; k++) pairs.push([S.points[idxOf(q.pts[k - 1])], S.points[idxOf(q.pts[k])]]);
-    const hasCoil = pairs.some(([a, b]) => !b.mix && P.classify(a, b) === 'coolDehum');
+    const hasCoil = pairs.some(([a, b]) => isCoil(a, b));
     let html = `<table><caption class="sr-only">${esc(tr('tblProcess', { s: seqName(q) }))}</caption><thead><tr><th>${esc(tr('process'))}</th><th>${esc(tr('kindCol'))}</th><th>Δt [${U.sym('temp')}]</th><th>Δx [${U.sym('hum')}]</th><th>Δh [${U.sym('enth')}]</th>` +
       `<th title="${escAttr(tr('shrTitle'))}">SHR</th><th title="${escAttr(tr('ratioTitle'))}">Δh/Δx [${U.sym('enth')}]</th>` +
       (hasCoil ? `<th title="${escAttr(tr('adpTitle'))}">ADP [${U.sym('temp')}]</th><th title="${escAttr(tr('bfTitle'))}">BF</th>` : '') +
@@ -445,7 +447,7 @@
     for (let k = 1; k < q.pts.length; k++) {
       const [a, b] = pairs[k - 1];
       const dt = b.t - a.t, dW = b.W - a.W;
-      const dh = P.enthalpy(b.t, b.W) - P.enthalpy(a.t, a.W);
+      const dh = P.hTotal(b.t, b.W, p) - P.hTotal(a.t, a.W, p);
       const dhs = (1.006 + 1.86 * (a.W + b.W) / 2) * dt;
       const mixing = !!b.mix;
       sDt += dt; sDW += dW; sDh += dh; sDhs += dhs; n++;
@@ -561,7 +563,7 @@
         cols.map(([n, , q]) => `<th>${n} [${q ? U.sym(q) : '%'}]</th>`).join('') + '</tr></thead><tbody>' +
         S.points.map((pt, i) => {
           const st = P.state(pt.t, pt.W, p);
-          return `<tr><td>${i + 1}</td><td>${esc(pt.name || '')}</td>` +
+          return `<tr><td>${i + 1}</td><td>${esc(pt.name || '')}${st.liq >= FOG_MIN ? ` (${esc(fogTxt(st))})` : ''}</td>` +
             cols.map(([, k, q]) => `<td>${q ? fmt(U.to(q, st[k]), U.decimals(q)) : fmt(st.RH * 100, 1)}</td>`).join('') + '</tr>';
         }).join('') + '</tbody></table>';
     }
@@ -843,7 +845,6 @@
     if (pt.mix) {
       const r = mixResult(pt.mix);
       if (!r) throw codeErr('errNumbers');
-      if (r.fog) throw codeErr('errMixFog');
       return r;
     }
     const st = pt.step;
@@ -866,6 +867,13 @@
     if (st.basis === 'equal' && isFinite(mE) && !isFinite(mS)) throw codeErr('errHrFlow');
     return { xRef: hrOther(st).W, etaX: st.etaX || 0, basis: st.basis || 'real', hx: HR_HX.includes(st.hx) ? st.hx : 'cross', mS, mE };
   }
+  /** Liquid water [kg/kg] from which a state is shown as fog (smaller amounts are rounding at the saturation curve). */
+  const FOG_MIN = 5e-6;
+  /** Note for a fog state: its liquid water. */
+  const fogTxt = s => tr('fogNote', { w: fmt(U.to('hum', s.liq), U.decimals('hum')) + ' ' + U.sym('hum') });
+  /** Condensate of a heat recovery stream: as a water flow with the dry-air mass flow m [kg/s], else per kg of dry air. */
+  const hrWater = (c, m) => isFinite(m) ? fmt(U.to('water', c * m), U.decimals('water')) + ' ' + U.sym('water')
+    : fmt(U.to('hum', c), U.decimals('hum')) + ' ' + U.sym('hum');
   /** Efficiencies at the real airflows and the leaving extract air of a heat recovery step from point prev (or null). */
   function hrInfo(pt, prev, q) {
     try {
@@ -1015,7 +1023,10 @@
   }
   /** Two properties of an air state, shown as entered (pt.keys) with the point's current values. */
   function statePairs(key, pt, pre, aria) {
-    const ks = pt.keys || ['t', 'RH'], s = P.state(pt.t, pt.W, pressure()), all = Object.keys(PROPS);
+    const s = P.state(pt.t, pt.W, pressure()), all = Object.keys(PROPS);
+    let ks = pt.keys || ['t', 'RH'];
+    // a fog state is defined only by t and x or by x and h (φ, t_wb and t_dp end at saturation)
+    if (s.liq >= FOG_MIN && !(ks.includes('W') && (ks.includes('t') || ks.includes('h')))) ks = ['t', 'W'];
     return pairHTML(key, pre + 'ka', pre + 'va', ks[0], s[ks[0]], all, aria + ' 1') + pairHTML(key, pre + 'kb', pre + 'vb', ks[1], s[ks[1]], all, aria + ' 2');
   }
   const unitRow = (key, f, lbl, val, unit, title) =>
@@ -1144,7 +1155,8 @@
         if (out) {
           const s = P.state(pt.t, pt.W, p);
           out.innerHTML = `t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} · φ = <b>${fmt(s.RH * 100, 1)}</b> % · ` +
-            `x = <b>${fmt(U.to('hum', s.W), U.decimals('hum'))}</b> ${U.sym('hum')} · h = <b>${fmt(U.to('enth', s.h), U.decimals('enth'))}</b> ${U.sym('enth')}`;
+            `x = <b>${fmt(U.to('hum', s.W), U.decimals('hum'))}</b> ${U.sym('hum')} · h = <b>${fmt(U.to('enth', s.h), U.decimals('enth'))}</b> ${U.sym('enth')}` +
+            (s.liq >= FOG_MIN ? ` · ${esc(fogTxt(s))}` : '');
           out.classList.toggle('stale', ptErr.has(pt.id));
         }
         const hrOut = body && body.querySelector('[data-out="hr"]');
@@ -1152,10 +1164,12 @@
           const q = seqOfPoint(pt.id), prev = q && ptById(q.pts[q.pts.indexOf(pt.id) - 1]), r = prev && hrInfo(pt, prev, q);
           let txt = '';
           if (r) {
-            const rhO = P.relHum(r.out.t, r.out.W, p);
+            const rhO = P.state(r.out.t, r.out.W, p).RH;   // 100 % in fog
             txt = tr('hrReal', { t: fmt(r.etaT * 100, 1), x: fmt(r.etaX * 100, 1) }) + ' ' +
               tr('hrOut', { t: fmt(U.to('temp', r.out.t), 1) + ' ' + U.sym('temp'), f: fmt(Math.min(rhO, 9.99) * 100, 0), x: fmt(U.to('hum', r.out.W), U.decimals('hum')) + ' ' + U.sym('hum') }) +
-              (rhO >= 1 ? ' ' + tr('hrCond') : '') + (r.out.t < 0 ? ' ' + tr('hrFrost') : '');
+              (r.condS >= FOG_MIN ? ' ' + tr('hrCondS', { w: hrWater(r.condS, r.o.mS) }) : '') +
+              (r.condE >= FOG_MIN ? ' ' + tr('hrCond', { w: hrWater(r.condE, isFinite(r.o.mE) ? r.o.mE : r.o.mS) }) : '') +
+              (r.out.t < 0 ? ' ' + tr('hrFrost') : '');
           }
           hrOut.textContent = txt;
         }
@@ -1571,14 +1585,13 @@
     const tip = $('tooltip');
     if (!d) { tip.hidden = true; return; }
     const p = pressure();
-    const Ws = P.wsat(d.t, p);
     let html;
-    if (d.W > Ws) {
-      if (S.chart === 'psy' || d.h === undefined) { tip.hidden = true; return; }
-      // In the fog region the temperature lies on a fog isotherm, not on the unsaturated formula
-      const tf = P.bisect(t => P.enthalpy(t, P.wsat(t, p)) + (d.W - P.wsat(t, p)) * P.hCondensate(t) - d.h, -100, P.dewPoint(d.W, p), 1e-6);
-      html = `<b>${esc(tr('fogRegion'))}</b><br>t = ${fmt(U.to('temp', tf), 1)} ${U.sym('temp')}<br>x = ${fmt(U.to('hum', d.W), U.decimals('hum'))} ${U.sym('hum')}` +
-        `<br>h = ${fmt(U.to('enth', d.h), U.decimals('enth'))} ${U.sym('enth')}<br>${esc(tr('liquid'))}: ${fmt(U.to('hum', d.W - P.wsat(tf, p)), U.decimals('hum'))} ${U.sym('hum')}`;
+    if (d.W > P.wsat(d.t, p)) {
+      // fog region: d.t already lies on the fog isotherm (the chart mappings are fog-aware)
+      const s = P.state(d.t, d.W, p);
+      html = `<b>${esc(tr('fogRegion'))}</b><br>t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} &nbsp; φ = 100 %<br>x = ${fmt(U.to('hum', s.W), U.decimals('hum'))} ${U.sym('hum')}` +
+        `<br>h = ${fmt(U.to('enth', s.h), U.decimals('enth'))} ${U.sym('enth')}<br>${esc(tr('liquid'))}: <b>${fmt(U.to('hum', s.liq), U.decimals('hum'))}</b> ${U.sym('hum')}`;
+      if (d.note) html += `<br><b class="tip-warn">${esc(d.note)}</b>`;
     } else {
       const s = P.state(d.t, d.W, p);
       html = `t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} &nbsp; φ = <b>${fmt(s.RH * 100, 1)}</b> %<br>` +
@@ -1658,7 +1671,7 @@
       const prev = ptById(q.pts[q.pts.indexOf(pt.id) - 1]), v = dragTarget(pt, prev, q, want);
       return isFinite(v) && setStepTarget(pt, prev, q, v);
     }
-    pt.t = want.t; pt.W = Math.max(0, Math.min(want.W, P.wsat(want.t, pressure())));
+    pt.t = want.t; pt.W = Math.max(0, want.W);   // also a fog state
     delete pt.keys;
     return true;
   }
@@ -1750,12 +1763,9 @@
           const v = dragTarget(pt, prev, q, d);
           if (isFinite(v) && setStepTarget(pt, prev, q, v)) { drag.warn = recalcAll(); drag.moved = true; renderChart(); }
         } else if (d) {
-          const Ws = P.wsat(d.t, pressure());
-          const W = Math.max(0, Math.min(d.W, Ws));
-          drag.sat = d.W > Ws;   // the pointer is in the fog region: the point stays on the saturation curve
           const pt = ptById(drag.id);
-          pt.t = d.t;
-          pt.W = W;
+          pt.t = d.t;   // also in the fog region (a fog state)
+          pt.W = Math.max(0, d.W);
           delete pt.keys;   // shown as t and φ from now on
           if (pt.step || pt.mix) {
             // moved by hand: a fixed state from now on (a mixing step's own second stream goes with its recipe)
@@ -1848,7 +1858,6 @@
   }
   function addStartAt(d) {
     if (!d) return;
-    if (d.W > P.wsat(d.t, pressure()) * (1 + 1e-9)) { msg('chart-msg', tr('msgFogClick')); return; }
     addSequence(d.t, d.W);
   }
 
@@ -1971,11 +1980,12 @@
     meta(tr('lblMethod'), q(tr('method')));
     meta(tr('lblVersion'), q(VERSION));
     lines.push('');
-    lines.push(['#', q(tr('name'))].concat(cols.map(([n, , qq]) => q(`${n} [${qq ? U.sym(qq) : '%'}]`))).join(sep));
+    lines.push(['#', q(tr('name'))].concat(cols.map(([n, , qq]) => q(`${n} [${qq ? U.sym(qq) : '%'}]`)), q(`${tr('liquid')} [${U.sym('hum')}]`)).join(sep));
     S.points.forEach((pt, i) => {
       const s = P.state(pt.t, pt.W, p);
       const vals = cols.map(([, k, qq]) => (qq ? num(U.to(qq, s[k]), U.decimals(qq)) : num(s.RH * 100, 1)));
-      lines.push([i + 1, q(pt.name || '')].concat(vals).join(sep));
+      // liquid water (ice) of a fog state, empty for unsaturated air
+      lines.push([i + 1, q(pt.name || '')].concat(vals, s.liq >= FOG_MIN ? num(U.to('hum', s.liq), U.decimals('hum')) : '').join(sep));
     });
     // process tables: the same columns as on screen, with the air flow of each sequence
     const pu = U.sym('power'), pd = U.decimals('power');
@@ -1993,10 +2003,10 @@
       for (let k = 1; k < sq.pts.length; k++) {
         const a = S.points[idxOf(sq.pts[k - 1])], b = S.points[idxOf(sq.pts[k])];
         const dt = b.t - a.t, dW = b.W - a.W;
-        const dh = P.enthalpy(b.t, b.W) - P.enthalpy(a.t, a.W);
+        const dh = P.hTotal(b.t, b.W, p) - P.hTotal(a.t, a.W, p);
         const dhs = (1.006 + 1.86 * (a.W + b.W) / 2) * dt;   // as in the process table on screen
         const mixing = !!b.mix;   // adiabatic: no heat or water flow
-        const c = !mixing && P.classify(a, b) === 'coolDehum' ? P.coilADP(a, b, p) : null;
+        const c = isCoil(a, b) ? P.coilADP(a, b, p) : null;
         const pw = v => (isFinite(m) && !mixing ? num(U.to('power', m * v), pd) : '');
         lines.push([q(`${ptErr.has(b.id) ? '! ' : ''}${nameById(sq.pts[k - 1])} -> ${nameById(sq.pts[k])}`), q(mixing ? tr('btnMix') : procName(a, b)),
           num(U.toDelta('temp', dt), 1), num(U.toDelta('hum', dW), U.decimals('hum')), num(U.toDelta('enth', dh), U.decimals('enth')),
