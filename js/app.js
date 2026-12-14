@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.7.0';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.8.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -94,6 +94,8 @@
         d.points.forEach(q => {
           const x = q.mix;
           if (x && !(ids.has(x.a) && ids.has(x.b) && QUANTITIES.flow.units[x.unit] && x.va >= 0 && x.vb >= 0 && x.va + x.vb > 0)) delete q.mix;
+          // heat recovery was a target of heating up to version 1.7: now it is a process of its own
+          if (q.step && q.step.type === 'heat' && q.step.key === 'hrEff') q.step.type = 'hr';
         });
         if (Array.isArray(s.seqs) && s.seqs.length) {
           d.seqs = s.seqs.map(q => ({
@@ -248,8 +250,8 @@
   };
   const QTY_KEY = { temp: 'qTemp', hum: 'qHum', enth: 'qEnth', vol: 'qVol', dens: 'qDens', press: 'qPress', len: 'qLen', power: 'qPower', water: 'qWater' };
   /** Targets each process step accepts. */
-  const STEP_KEYS = { cool: ['t', 'W', 'RH', 'adpBf', 'adpT'], heat: ['t', 'RH', 'hrEff'], steam: ['W', 'RH'], adiabatic: ['t', 'W', 'RH'] };
-  const STEP_HINT = { cool: 'hintCool', heat: 'hintHeat', steam: 'hintSteam', adiabatic: 'hintAdiabatic' };
+  const STEP_KEYS = { cool: ['t', 'W', 'RH', 'adpBf', 'adpT'], heat: ['t', 'RH'], hr: ['hrEff'], steam: ['W', 'RH'], adiabatic: ['t', 'W', 'RH'] };
+  const STEP_HINT = { cool: 'hintCool', heat: 'hintHeat', hr: 'hintHr', steam: 'hintSteam', adiabatic: 'hintAdiabatic' };
   /** Coil model targets (only in the process step form): bypass factor, or outlet t, with an ADP. */
   const STEP_EXTRA = { adpBf: { lk: 'kAdpBf', q: null, frac: true }, adpT: { lk: 'kAdpT', q: 'temp' }, hrEff: { lk: 'kHrEff', q: null } };
   const isAdpKey = k => k === 'adpBf' || k === 'adpT';
@@ -402,6 +404,8 @@
     }).join('');
   }
 
+  /** Name of the process a → b in the tables: heat recovery by its step type, all others by what the air does. */
+  const procName = (a, b) => (b.step && b.step.type === 'hr' ? tr('btnHr') : tr('k_' + P.classify(a, b)));
   /** ADP and bypass factor cells of a process a → b (only for cooling & dehumidifying). */
   function adpCells(a, b) {
     if (P.classify(a, b) !== 'coolDehum') return '<td></td><td></td>';
@@ -447,7 +451,7 @@
       sDt += dt; sDW += dW; sDh += dh; sDhs += dhs; n++;
       if (!mixing) { qDh += dh; qDhs += dhs; qDW += dW; }
       const bad = ptErr.has(b.id) ? `<span class="warn" title="${escAttr(ptErr.get(b.id))}">⚠ </span>` : '';
-      html += row(`${bad}${esc(nameById(q.pts[k - 1]))} → ${esc(nameById(q.pts[k]))}`, esc(mixing ? tr('btnMix') : tr('k_' + P.classify(a, b))), dt, dW, dh, dhs, '',
+      html += row(`${bad}${esc(nameById(q.pts[k - 1]))} → ${esc(nameById(q.pts[k]))}`, esc(mixing ? tr('btnMix') : procName(a, b)), dt, dW, dh, dhs, '',
         hasCoil && !mixing ? adpCells(a, b) : '', mixing);
     }
     if (n > 1) html += row(esc(tr('total')), '', sDt, sDW, sDh, sDhs, 'total');
@@ -844,7 +848,30 @@
     }
     const st = pt.step;
     if (!isFinite(st.val)) throw codeErr('errNumbers');
-    return P.processStep(st.type, prev, st.key, st.val, pressure(), { rhMax: seqRh(q), adp: st.adp, tRef: st.tRef });
+    return P.processStep(st.type, prev, st.key, st.val, pressure(), Object.assign({ rhMax: seqRh(q), adp: st.adp, tRef: st.tRef }, st.type === 'hr' ? hrOpts(st, q) : {}));
+  }
+  /* ---------- heat recovery: the other air stream (extract air) and the airflows ---------- */
+  const HR_HX = ['counter', 'cross', 'wheel'];
+  /** Extract air state of a heat recovery step {t, W}. */
+  const hrOther = st => ({ t: st.tRef, W: P.wFromRH(st.tRef, isFinite(st.rhRef) ? st.rhRef : 0.4, pressure()) });
+  /** Dry-air mass flow of the extract air [kg/s], or NaN when not given (then it equals the supply). */
+  function hrExtractMass(st) {
+    if (!(st.eFlow > 0)) return NaN;
+    const o = hrOther(st);
+    return st.eKind === 'mass' ? st.eFlow : st.eFlow / P.specVolume(o.t, o.W, pressure());
+  }
+  /** Options of P.heatRecovery for a step of sequence q. Throws when unequal flows cannot be used. */
+  function hrOpts(st, q) {
+    const mE = hrExtractMass(st), mS = massFlow(q);
+    if (st.basis === 'equal' && isFinite(mE) && !isFinite(mS)) throw codeErr('errHrFlow');
+    return { xRef: hrOther(st).W, etaX: st.etaX || 0, basis: st.basis || 'real', hx: HR_HX.includes(st.hx) ? st.hx : 'cross', mS, mE };
+  }
+  /** Efficiencies at the real airflows and the leaving extract air of a heat recovery step from point prev (or null). */
+  function hrInfo(pt, prev, q) {
+    try {
+      const st = pt.step, o = hrOpts(st, q);
+      return Object.assign(P.heatRecovery(prev, st.val, hrOther(st), pressure(), o), { o });
+    } catch (e) { return null; }
   }
   /** Recalculate every step and mixing point (repeated while mixtures of other sequences still change). Returns warnings. */
   function recalcAll() {
@@ -887,10 +914,11 @@
     S.seqs = S.seqs.filter(q => q.pts.length);
   }
 
-  /** A target that works from point `from`: heating +10 K, cooling to 14 °C (5 K lower from a cool point), steam +20 % φ, adiabatic to 90 % φ. */
+  /** A target that works from point `from`: heating +10 K, heat recovery 70 % (against 22 °C extract air), cooling to 14 °C (5 K lower from a cool point), steam +20 % φ, adiabatic to 90 % φ. */
   function suggestTarget(type, from) {
     const rh = P.state(from.t, from.W, pressure()).RH;
     if (type === 'heat') return { k: 't', v: Math.round(from.t + 10) };
+    if (type === 'hr') return { k: 'hrEff', v: 0.7 };
     if (type === 'cool') return { k: 't', v: from.t > 19 ? 14 : Math.round(from.t - 5) };
     if (type === 'steam') return { k: 'RH', v: Math.min(0.95, Math.round(rh * 100 + 20) / 100) };
     return { k: 'RH', v: rh < 0.85 ? 0.9 : 0.95 };
@@ -915,15 +943,17 @@
     }
     const sg = suggestTarget(type, prev);
     pt.step = { from: prev.id, type, key: sg.k, val: sg.v };
+    // the other air stream: typical extract air 22 °C / 40 %, sensible only, efficiency at the real airflows
+    if (type === 'hr') Object.assign(pt.step, { tRef: 22, rhRef: 0.4, etaX: 0, basis: 'real', hx: 'cross' });
   }
 
   /* ---------- sequence list (side panel) ---------- */
   /** Rows whose details are shown: 's<sequence id>' (sequence settings) or 'p<point id>' (start point or step). */
   const open = new Set();
-  const PROC_TYPES = ['heat', 'cool', 'steam', 'adiabatic', 'mix', 'state'];
-  const TYPE_LABEL = { heat: 'btnHeat', cool: 'btnCool', steam: 'btnSteam', adiabatic: 'btnAdiabatic', mix: 'btnMix', state: 'btnState' };
-  const TYPE_SUB = { heat: 'subHeat', cool: 'subCool', steam: 'subSteam', adiabatic: 'subAdiabatic', mix: 'subMix', state: 'subState' };
-  const TYPE_TITLE = { heat: 'ptHeat', cool: 'ptCool', steam: 'ptSteam', adiabatic: 'ptAdiabatic', mix: 'ptMix', state: 'ptState' };
+  const PROC_TYPES = ['heat', 'cool', 'hr', 'steam', 'adiabatic', 'mix', 'state'];
+  const TYPE_LABEL = { heat: 'btnHeat', cool: 'btnCool', hr: 'btnHr', steam: 'btnSteam', adiabatic: 'btnAdiabatic', mix: 'btnMix', state: 'btnState' };
+  const TYPE_SUB = { heat: 'subHeat', cool: 'subCool', hr: 'subHr', steam: 'subSteam', adiabatic: 'subAdiabatic', mix: 'subMix', state: 'subState' };
+  const TYPE_TITLE = { heat: 'ptHeat', cool: 'ptCool', hr: 'ptHr', steam: 'ptSteam', adiabatic: 'ptAdiabatic', mix: 'ptMix', state: 'ptState' };
   const KEY_SYM = { t: 't', RH: 'φ', W: 'x', adpBf: 'BF', adpT: 't', hrEff: 'η' };
   const label = pt => name(idxOf(pt.id));
   const badge = pt => `<span class="badge" style="--pc:${Chart.POINT_COLORS[idxOf(pt.id) % Chart.POINT_COLORS.length]}">${esc(label(pt))}</span>`;
@@ -946,6 +976,7 @@
     const st = pt.step;
     let t = `${tr(TYPE_LABEL[kind])} · ${KEY_SYM[st.key]} = ${valTxt(st.key, st.val)}`;
     if (isAdpKey(st.key)) t += ` · ADP ${valTxt('adpT', st.adp)}`;
+    if (kind === 'hr' && st.etaX > 0) t += ` · η_x = ${fmt(st.etaX * 100, 0)} %`;
     if (st.key === 'hrEff') t += ` · ${tr('stepTref')} ${valTxt('adpT', st.tRef)}`;
     return t;
   }
@@ -1029,6 +1060,21 @@
     return h + unitRow(key, 'ma', tr('mixThis'), num(x.va), x.unit) + unitRow(key, 'mb', tr('mixOtherFlow'), num(x.vb), x.unit) +
       field(key, 'munit', tr('mixUnit'), `<select data-f="munit" id="${fid(key, 'munit')}">${units}</select>`) + `<p class="hint">${esc(tr('mixHint'))}</p>`;
   }
+  /** Heat recovery: humidity of the other air stream, humidity efficiency, rating basis, exchanger, extract airflow. */
+  function hrFields(q, st, key) {
+    const opt = (v, cur, lk) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(tr(lk))}</option>`;
+    const basis = st.basis === 'equal' ? 'equal' : 'real';
+    const mE = hrExtractMass(st), o = hrOther(st);
+    const eTxt = isFinite(mE) ? fmtInput(U.to('flow', U.def('flow').kind === 'mass' ? mE : mE * P.specVolume(o.t, o.W, pressure())), U.decimals('flow')) : '';
+    return unitRow(key, 'rhref', tr('hrRhRef'), fmtInput((isFinite(st.rhRef) ? st.rhRef : 0.4) * 100, 0), '%', tr('hrRhRefTitle')) +
+      unitRow(key, 'etax', tr('hrEtaX'), fmtInput((st.etaX || 0) * 100, 1), '%', tr('hrEtaXTitle')) +
+      field(key, 'basis', tr('hrBasis'), `<select data-f="basis" id="${fid(key, 'basis')}">${opt('real', basis, 'hrBasisReal')}${opt('equal', basis, 'hrBasisEqual')}</select>`, tr('hrBasisTitle')) +
+      (basis === 'equal' ? field(key, 'hx', tr('hrHx'), `<select data-f="hx" id="${fid(key, 'hx')}">` +
+        HR_HX.map(x => opt(x, HR_HX.includes(st.hx) ? st.hx : 'cross', 'hx_' + x)).join('') + '</select>', tr('hrHxTitle')) : '') +
+      `<div class="pair"><label for="${fid(key, 'eflow')}" title="${escAttr(tr('hrEFlowTitle'))}">${esc(tr('hrEFlow'))}</label>` +
+      `<input type="text" inputmode="decimal" data-f="eflow" id="${fid(key, 'eflow')}" value="${eTxt}" placeholder="${escAttr(tr('hrEFlowSame'))}"><span class="unit">${esc(U.sym('flow'))}</span></div>` +
+      `<p class="hint" data-out="hr"></p>`;
+  }
   function stepBody(q, pt, key) {
     const kind = kindOf(pt);
     let h = `<fieldset class="proc-types"><legend>${esc(tr('stepType'))}</legend>` + PROC_TYPES.map(t =>
@@ -1041,6 +1087,7 @@
       h += `<div class="field"><span class="flabel">${esc(tr('targetLbl'))}</span>${pairHTML(key, 'key', 'val', st.key, st.val, STEP_KEYS[kind], tr('targetLbl'))}</div>`;
       if (kind === 'cool' && isAdpKey(st.key)) h += unitRow(key, 'adp', tr('stepAdp'), isFinite(st.adp) ? fmtInput(U.to('temp', st.adp), 1) : '', U.sym('temp'), tr('adpTitle'));
       if (st.key === 'hrEff') h += unitRow(key, 'tref', tr('stepTref'), isFinite(st.tRef) ? fmtInput(U.to('temp', st.tRef), 1) : '', U.sym('temp'), tr('trefTitle'));
+      if (kind === 'hr') h += hrFields(q, st, key);
       if (kind === 'cool' && !isAdpKey(st.key)) h += field(key, 'rhmax', tr('stepRhMax'), `<select data-f="rhmax" id="${fid(key, 'rhmax')}">${rhMaxOptions(seqRh(q))}</select>`, tr('seqRhMaxTitle'));
     }
     h += nameField(key, pt) + outLines(key);
@@ -1099,6 +1146,18 @@
           out.innerHTML = `t = <b>${fmt(U.to('temp', s.t), 1)}</b> ${U.sym('temp')} · φ = <b>${fmt(s.RH * 100, 1)}</b> % · ` +
             `x = <b>${fmt(U.to('hum', s.W), U.decimals('hum'))}</b> ${U.sym('hum')} · h = <b>${fmt(U.to('enth', s.h), U.decimals('enth'))}</b> ${U.sym('enth')}`;
           out.classList.toggle('stale', ptErr.has(pt.id));
+        }
+        const hrOut = body && body.querySelector('[data-out="hr"]');
+        if (hrOut) {
+          const q = seqOfPoint(pt.id), prev = q && ptById(q.pts[q.pts.indexOf(pt.id) - 1]), r = prev && hrInfo(pt, prev, q);
+          let txt = '';
+          if (r) {
+            const rhO = P.relHum(r.out.t, r.out.W, p);
+            txt = tr('hrReal', { t: fmt(r.etaT * 100, 1), x: fmt(r.etaX * 100, 1) }) + ' ' +
+              tr('hrOut', { t: fmt(U.to('temp', r.out.t), 1) + ' ' + U.sym('temp'), f: fmt(Math.min(rhO, 9.99) * 100, 0), x: fmt(U.to('hum', r.out.W), U.decimals('hum')) + ' ' + U.sym('hum') }) +
+              (rhO >= 1 ? ' ' + tr('hrCond') : '') + (r.out.t < 0 ? ' ' + tr('hrFrost') : '');
+          }
+          hrOut.textContent = txt;
         }
         const m = body && body.querySelector('[data-msg]');
         if (m && !m.dataset.input) m.textContent = ptErr.get(pt.id) || '';
@@ -1172,9 +1231,18 @@
       if (!isFinite(r.v)) throw codeErr('errNumbers');
       const adp = fld(body, 'adp') ? U.from('temp', numOf(body, 'adp')) : NaN;
       const tRef = fld(body, 'tref') ? U.from('temp', numOf(body, 'tref')) : NaN;
+      let hr = null;
+      if (kind === 'hr') {
+        const rh = numOf(body, 'rhref'), ex = numOf(body, 'etax'), raw = fld(body, 'eflow').value.trim(), ef = raw === '' ? 0 : parseNum(raw);
+        if (!(rh > 0 && rh <= 100)) throw codeErr('errRH');
+        if (!(ex >= 0 && ex <= 100)) throw codeErr('errEffX');
+        if (!(ef >= 0)) throw codeErr('errFlow');
+        hr = { rhRef: rh / 100, etaX: ex / 100, eFlow: U.from('flow', ef), eKind: U.def('flow').kind };
+      }
       st.key = r.k; st.val = r.v;
       if (isFinite(adp)) st.adp = adp; else delete st.adp;
       if (isFinite(tRef)) st.tRef = tRef; else delete st.tRef;
+      if (hr) Object.assign(st, hr);
     }
     pt.name = fld(body, 'pname').value.trim();
   }
@@ -1346,6 +1414,8 @@
       S.mixUnit = el.value;
     } else if (f === 'funit') { changeUnits({ flow: el.value }); focusRow(key, '[data-f="funit"]'); return; }
     else if (f === 'fref') q.flow.ref = +el.value;
+    else if (f === 'basis') pt.step.basis = el.value === 'equal' ? 'equal' : 'real';
+    else if (f === 'hx') pt.step.hx = HR_HX.includes(el.value) ? el.value : 'cross';
     else if (f === 'stype') q.type = el.value;
     else if (f === 'rhmax') { q.rhMax = +el.value / 100; S.coilRhMax = q.rhMax; }
     else if (f === 'copy') { const src = ptById(+el.value); if (src) { pt.t = src.t; pt.W = src.W; } }
@@ -1553,7 +1623,12 @@
       }
       case 'hrEff': {
         if (!isFinite(st.tRef) || Math.abs(st.tRef - prev.t) < 1e-9) return NaN;
-        return Math.min(1, Math.max(0.01, (d.t - prev.t) / (st.tRef - prev.t)));
+        if (st.type !== 'hr') return Math.min(1, Math.max(0.01, (d.t - prev.t) / (st.tRef - prev.t)));
+        let o;
+        try { o = hrOpts(st, q); } catch (e) { return NaN; }
+        const tOf = v => P.heatRecovery(prev, v, hrOther(st), p, o).t, lo = tOf(0.01), hi = tOf(1);
+        if ((d.t - lo) * (d.t - hi) > 0) return Math.abs(d.t - lo) < Math.abs(d.t - hi) ? 0.01 : 1;
+        return P.bisect(v => tOf(v) - d.t, 0.01, 1, 1e-6);
       }
     }
     return NaN;
@@ -1923,7 +1998,7 @@
         const mixing = !!b.mix;   // adiabatic: no heat or water flow
         const c = !mixing && P.classify(a, b) === 'coolDehum' ? P.coilADP(a, b, p) : null;
         const pw = v => (isFinite(m) && !mixing ? num(U.to('power', m * v), pd) : '');
-        lines.push([q(`${ptErr.has(b.id) ? '! ' : ''}${nameById(sq.pts[k - 1])} -> ${nameById(sq.pts[k])}`), q(mixing ? tr('btnMix') : tr('k_' + P.classify(a, b))),
+        lines.push([q(`${ptErr.has(b.id) ? '! ' : ''}${nameById(sq.pts[k - 1])} -> ${nameById(sq.pts[k])}`), q(mixing ? tr('btnMix') : procName(a, b)),
           num(U.toDelta('temp', dt), 1), num(U.toDelta('hum', dW), U.decimals('hum')), num(U.toDelta('enth', dh), U.decimals('enth')),
           Math.abs(dh) > 1e-9 ? num(dhs / dh, 2) : '', Math.abs(dW) > 1e-9 ? num(U.toDelta('enth', dh / dW), 0) : '',
           pw(dh), pw(dhs), pw(dh - dhs), isFinite(m) && !mixing ? num(U.to('water', m * dW), U.decimals('water')) : '',

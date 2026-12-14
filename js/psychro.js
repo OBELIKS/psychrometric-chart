@@ -210,11 +210,68 @@
     return { t, W };
   }
 
+  /* ---------- heat recovery ---------- */
+
+  /**
+   * Heat exchanger effectiveness ε (heat flow / the largest possible one) from NTU and the capacity ratio
+   * Cr = C_min / C_max (0 … 1). type: 'counter' (counterflow plate), 'cross' (crossflow plate, both streams unmixed,
+   * the usual approximation) or 'wheel' (rotary wheel at normal speed, as counterflow).
+   */
+  function hxEffectiveness(type, ntu, cr) {
+    if (!(ntu > 0)) return 0;
+    if (type === 'cross') return 1 - Math.exp(Math.pow(ntu, 0.22) / cr * (Math.exp(-cr * Math.pow(ntu, 0.78)) - 1));
+    if (Math.abs(1 - cr) < 1e-9) return ntu / (1 + ntu);
+    const e = Math.exp(-ntu * (1 - cr));
+    return (1 - e) / (1 - cr * e);
+  }
+
+  /**
+   * Supply-side efficiency at the real flows from an efficiency eta0 given at equal flows (both equal to the supply
+   * flow). cS, cE: capacity rates of supply and extract air (or their dry-air mass flows for the humidity efficiency).
+   * The exchanger's UA (or its mass transfer) is taken as the one at the rating; ε-NTU for the real ratio.
+   */
+  function hrRealEff(type, eta0, cS, cE) {
+    if (!(eta0 > 0)) return 0;
+    if (!(cS > 0 && cE > 0) || Math.abs(cS - cE) <= 1e-12 * cS) return eta0;
+    const e0 = Math.min(eta0, 0.995);
+    const ntu0 = bisect(n => hxEffectiveness(type, n, 1) - e0, 1e-9, 1000, 1e-10);
+    const cmin = Math.min(cS, cE), cmax = Math.max(cS, cE);
+    return Math.min(1, hxEffectiveness(type, ntu0 * cS / cmin, cmin / cmax) * cmin / cS);
+  }
+
+  /**
+   * Heat recovery from supply air `from` ({t, W}) with temperature efficiency etaT (0–1) against the other air stream
+   * (extract air) o = {t, W}. opts: etaX humidity efficiency (0 = sensible only), basis 'real' (efficiencies at the
+   * real flows) or 'equal' (given at equal flows, corrected with hx = 'counter' | 'cross' | 'wheel'), mS, mE dry-air
+   * mass flows of supply and extract air [kg/s] (missing: equal). Returns {t, W, etaT, etaX, out: {t, W}} – out is
+   * the state in which the extract air leaves (energy and moisture balance; a supersaturated one means condensation).
+   */
+  function heatRecovery(from, etaT, o, p, opts) {
+    const op = opts || {};
+    const etaX0 = isFinite(op.etaX) ? op.etaX : 0;
+    if (!(etaT > 0 && etaT <= 1)) throw solveError('errEff', 'The efficiency must be above 0 and at most 100 %.');
+    if (!(etaX0 >= 0 && etaX0 <= 1)) throw solveError('errEffX', 'The humidity efficiency must be between 0 and 100 %.');
+    if (!o || !isFinite(o.t) || !isFinite(o.W)) throw solveError('errNumbers', 'Enter valid numbers.');
+    const flows = op.mS > 0 && op.mE > 0;
+    const cpS = 1.006 + 1.86 * from.W, cpE = 1.006 + 1.86 * o.W;
+    let eT = etaT, eX = etaX0;
+    if (op.basis === 'equal' && flows) {
+      eT = hrRealEff(op.hx, etaT, op.mS * cpS, op.mE * cpE);
+      eX = hrRealEff(op.hx, etaX0, op.mS, op.mE);
+    }
+    const t = from.t + eT * (o.t - from.t), W = from.W + eX * (o.W - from.W);
+    const r = flows ? op.mS / op.mE : 1;   // supply : extract
+    const out = { t: o.t - r * cpS / cpE * (t - from.t), W: o.W - r * (W - from.W) };
+    return { t, W, etaT: eT, etaX: eX, out };
+  }
+
   /**
    * One process step from state `from` ({t, W}) with a single target value.
    *   type 'heat'      – constant x; target t (higher) or RH (lower)
    *                      key 'hrEff': sensible heat recovery with temperature efficiency val (0–1) against the
    *                      other air stream at opts.tRef [°C]: t = t0 + val·(tRef − t0) (heats or cools, x constant)
+   *   type 'hr'        – heat recovery: only key 'hrEff' (temperature efficiency); the other air stream is
+   *                      opts.tRef [°C] with humidity ratio opts.xRef; opts.etaX, basis, hx, mS, mE as heatRecovery()
    *   type 'cool'      – target t: constant x until φ reaches opts.rhMax (default 1 = saturation),
    *                      below that the air leaves at φ = rhMax (coil outlet, condensation);
    *                      target RH: constant x (must be ≤ rhMax);
@@ -238,6 +295,14 @@
     if (key === 'RH' && (val <= 0 || val > 1 + 1e-9)) throw solveError('errRH', 'Relative humidity must be between 0 and 100 %.');
     let t, W;
     switch (type) {
+      case 'hr': {
+        if (key !== 'hrEff') throw keyErr();
+        const tRef = opts && opts.tRef;
+        if (!isFinite(tRef)) throw solveError('errNumbers', 'Enter valid numbers.');
+        const xRef = opts && isFinite(opts.xRef) ? opts.xRef : W0;   // no extract humidity: sensible only
+        ({ t, W } = heatRecovery(from, val, { t: tRef, W: xRef }, p, opts));
+        break;
+      }
       case 'heat':
         W = W0;
         if (key === 't') { if (val < t0 - tolT) throw dirErr(); t = val; }
@@ -451,6 +516,7 @@
     pws, tsatFromP, pressureFromAltitude, altitudeFromPressure,
     wFromPw, pwFromW, wsat, enthalpy, tFromHW, specVolume, density, relHum,
     dewPoint, wFromRH, wFromWetBulb, tOnWetBulbLine, wetBulb, hCondensate, adpPoint, coilADP,
+    hxEffectiveness, hrRealEff, heatRecovery,
     state, solve, mix, bisect, processStep, classify, processPath,
   };
 
