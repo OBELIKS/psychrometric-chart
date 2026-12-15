@@ -484,12 +484,14 @@
       }
     };
     const straight = () => { const out = [{ t: a.t, W: a.W }]; sampleLine(a.W, ha, b.W, hb, 12, out); return out; };
-    if (a.W > wsat(a.t, p) * (1 + 1e-9) || b.W > wsat(b.t, p) * (1 + 1e-9)) {
-      // a fog state at one end: straight line in (x, h) with the enthalpy of the liquid water, through the fog region
-      const hA = hTotal(a.t, a.W, p), hB = hTotal(b.t, b.W, p), out = [{ t: a.t, W: a.W }];
-      for (let i = 1; i <= 24; i++) { const k = i / 24, W = a.W + (b.W - a.W) * k; out.push({ t: tFromHWp(hA + (hB - hA) * k, W, p), W }); }
-      out[out.length - 1] = { t: b.t, W: b.W };
-      return out;
+    const fogA = a.W > wsat(a.t, p) * (1 + 1e-9), fogB = b.W > wsat(b.t, p) * (1 + 1e-9);
+    if (fogA || fogB) {
+      // A fog state at an end: the line stays out of the fog region up to the saturation curve and reaches the fog
+      // state only along its fog isotherm (constant t, from the saturated state at that temperature).
+      const sat = q => ({ t: q.t, W: wsat(q.t, p) });
+      const a1 = fogA ? sat(a) : a, b1 = fogB ? sat(b) : b;
+      const mid = processPath(a1, b1, p, rhLim);
+      return (fogA ? [{ t: a.t, W: a.W }] : []).concat(mid, fogB ? [{ t: b.t, W: b.W }] : []);
     }
     if (Math.abs(a.W - b.W) < 1e-9) return straight();   // constant x never crosses a φ curve
     // Is the straight line valid?
