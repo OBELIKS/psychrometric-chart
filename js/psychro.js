@@ -295,6 +295,52 @@
     return { t, W, etaT: eT, etaX: eX, out, condS: liquid(t, W, p), condE: liquid(out.t, WE, p) };
   }
 
+  /* ---------- fan and room ---------- */
+
+  /**
+   * Air temperature after a fan with the pressure rise dp [Pa] and the efficiency eta (0–1): all the power taken up,
+   * dp·v/eta per kg of dry air (v at the inlet), ends as heat in the air. The change of p itself is neglected.
+   */
+  function fanOutlet(from, dp, eta, p) {
+    if (!(eta > 0 && eta <= 1)) throw solveError('errEff', 'The efficiency must be above 0 and at most 100 %.');
+    if (!(dp >= 0)) throw solveError('errFanRise', 'The pressure rise and the temperature rise of a fan cannot be negative.');
+    const v = specVolume(from.t, Math.min(from.W, wsat(from.t, p)), p);
+    return tFromHWp(hTotal(from.t, from.W, p) + dp / 1000 * v / eta, from.W, p);
+  }
+
+  /**
+   * Room: supply air `from` takes up the loads and becomes the room (extract) air. load: qs sensible load [kW] and
+   * either ql latent load [kW] or mw moisture load [kg/s] (gains positive, losses negative); m dry-air mass flow [kg/s].
+   * Split of the heat as in the process table: Q_s = m·(1,006 + 1,86·x̄)·Δt, Q_l = m·(2501 + 1,86·t̄)·Δx. With negative
+   * loads it gives the supply air needed for a room state. Returns {t, W, ql, mw}.
+   */
+  function roomState(from, load, m, p) {
+    if (!(m > 0)) throw solveError('errRoomFlow', 'The room needs the airflow of the sequence.');
+    const water = isFinite(load.mw);
+    if (!isFinite(load.qs) || !(water || isFinite(load.ql))) throw solveError('errNumbers', 'Enter valid numbers.');
+    let dt = 0, dW = water ? load.mw / m : 0;
+    for (let i = 0; i < 50; i++) {
+      const old = dt;
+      if (!water) dW = load.ql / (m * (2501 + 1.86 * (from.t + dt / 2)));
+      dt = load.qs / (m * (1.006 + 1.86 * (from.W + dW / 2)));
+      if (Math.abs(dt - old) < 1e-12) break;
+    }
+    const W = from.W + dW;
+    if (W < -1e-12) throw solveError('errNegative', 'Resulting humidity ratio is negative – check the values.');
+    checkRange(from.t + dt);
+    const ql = water ? load.mw * (2501 + 1.86 * (from.t + dt / 2)) : load.ql;
+    const t = tFromHWp(hTotal(from.t, from.W, p) + (load.qs + ql) / m, W, p);   // also a fog state
+    return { t, W: Math.max(0, W), ql, mw: m * dW };
+  }
+
+  /** Dry-air mass flow [kg/s] with which supply air `from` keeps the room at tRoom, or NaN when it cannot (wrong side of tRoom). */
+  function roomFlow(from, tRoom, load) {
+    const dt = tRoom - from.t, mw = isFinite(load.mw) ? load.mw : load.ql / (2501 + 1.86 * (tRoom + from.t) / 2);
+    if (Math.abs(dt) < 1e-6) return NaN;
+    const m = (load.qs / dt - 0.93 * mw) / (1.006 + 1.86 * from.W);
+    return m > 0 && isFinite(m) ? m : NaN;
+  }
+
   /**
    * One process step from state `from` ({t, W}) with a single target value.
    *   type 'heat'      – constant x; target t (higher) or RH (lower)
@@ -311,7 +357,11 @@
    *                      key 'adpT': same model, val = outlet temperature; the bypass factor follows
    *   type 'steam'     – steam humidification, constant t; target W or RH (higher)
    *   type 'adiabatic' – adiabatic (evaporative) humidification, constant h; target t (lower), W or RH (higher)
-   * key ∈ {'t', 'W', 'RH', 'adpBf', 'adpT', 'hrEff'}, val in SI (RH and BF as fractions). Returns {t, W}; throws coded errors.
+   *   type 'fan'       – constant x; key 'fanDp': val = pressure rise [Pa] with the efficiency opts.eta (fanOutlet()),
+   *                      key 'fanDt': val = temperature rise [K]
+   *   type 'room'      – room loads: key 'roomQs', val = sensible load [kW]; opts.ql [kW] or opts.mw [kg/s], opts.m [kg/s]
+   *                      as in roomState()
+   * key ∈ {'t', 'W', 'RH', 'adpBf', 'adpT', 'hrEff', 'fanDp', 'fanDt', 'roomQs'}, val in SI (RH and BF as fractions). Returns {t, W}; throws coded errors.
    */
   function processStep(type, from, key, val, p, opts) {
     const t0 = from.t, W0 = from.W;
@@ -333,6 +383,18 @@
         ({ t, W } = heatRecovery(from, val, { t: tRef, W: xRef }, p, opts));
         break;
       }
+      case 'fan':
+        W = W0;
+        if (key === 'fanDp') t = fanOutlet(from, val, opts && opts.eta, p);
+        else if (key === 'fanDt') {
+          if (val < 0) throw solveError('errFanRise', 'The pressure rise and the temperature rise of a fan cannot be negative.');
+          t = t0 + val;
+        } else throw keyErr();
+        break;
+      case 'room':
+        if (key !== 'roomQs') throw keyErr();
+        ({ t, W } = roomState(from, { qs: val, ql: opts && opts.ql, mw: opts && opts.mw }, opts && opts.m, p));
+        break;
       case 'heat':
         W = W0;
         if (key === 't') { if (val < t0 - tolT) throw dirErr(); t = val; }
@@ -560,7 +622,7 @@
     pws, tsatFromP, pressureFromAltitude, altitudeFromPressure,
     wFromPw, pwFromW, wsat, enthalpy, tFromHW, specVolume, density, relHum,
     dewPoint, wFromRH, wFromWetBulb, tOnWetBulbLine, wetBulb, hCondensate, adpPoint, coilADP,
-    hxEffectiveness, hrRealEff, heatRecovery, liquid, hTotal, tFromHWp,
+    hxEffectiveness, hrRealEff, heatRecovery, fanOutlet, roomState, roomFlow, liquid, hTotal, tFromHWp,
     state, solve, mix, bisect, processStep, classify, processPath,
   };
 

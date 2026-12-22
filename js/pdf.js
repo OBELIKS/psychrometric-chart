@@ -95,7 +95,7 @@
       doc.setFont(FONT, bold ? 'bold' : 'normal');
       doc.setFontSize(pt);
       doc.setTextColor(color || '#000000');
-      doc.text(String(s), x, y, { baseline: 'top', align: align || 'left' });
+      doc.text(String(s).replace(/ṁ|m\u0307/g, 'm'), x, y, { baseline: 'top', align: align || 'left' });   // the embedded font has no ṁ
     };
     let y = M.t;
 
@@ -208,15 +208,21 @@
         if (tbl) { autoTable(doc, tableOpts(tbl, y)); y = doc.lastAutoTable.finalY + 2; }
       } else if (el.matches('.pv-seq')) {
         // a sequence block is kept together on one page when it fits on one
-        const head = el.querySelector('h2'), para = el.querySelector('p'), tbl = el.querySelector('table');
+        const head = el.querySelector('h2'), para = el.querySelector('p'), tbl = el.querySelector('table'), note = el.querySelector('.q-note');
         doc.setFontSize(9);
         const plines = para ? doc.splitTextToSize(para.textContent, CW) : [];
-        const need = 4 + lh(11) + 1 + plines.length * lh(9) + 2 + (tbl ? estH(tbl) : 0);
+        doc.setFontSize(8);
+        const nlines = note ? doc.splitTextToSize(note.textContent, CW) : [];   // energy balance convention, under the table
+        const need = 4 + lh(11) + 1 + plines.length * lh(9) + 2 + (tbl ? estH(tbl) : 0) + (nlines.length ? 2 + nlines.length * lh(8) : 0);
         if (y + need > bottom && need < bottom - M.t) { doc.addPage(); y = M.t; }
         if (head) h2(head.textContent, y === M.t ? 0 : 4);
         for (const ln of plines) { text(ln, M.l, y, 9); y += lh(9); }
         y += 2;
         if (tbl) { autoTable(doc, tableOpts(tbl, y)); y = doc.lastAutoTable.finalY + 2; }
+        for (const ln of nlines) {
+          if (y + lh(8) > bottom) { doc.addPage(); y = M.t; }
+          text(ln, M.l, y, 8, false, '#444444'); y += lh(8);
+        }
       }
     }
 

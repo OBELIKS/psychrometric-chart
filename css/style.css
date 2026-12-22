@@ -167,6 +167,7 @@ header .project .msg:empty { display: none; }
 .preview { margin: 2px 0 8px; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--accent-tint);
   font-size: var(--fs-xs); line-height: 1.5; border-radius: 0 4px 4px 0; }
 .preview:empty { display: none; }
+.row-body button[data-act="room-flow"] { display: block; margin: 4px 0 10px; }
 .preview.err { border-left-color: var(--danger); background: var(--danger-tint); color: var(--danger); }
 .preview b { font-weight: 600; }
 

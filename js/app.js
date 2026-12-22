@@ -9,7 +9,7 @@
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.9.1';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.10.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -250,21 +250,27 @@
   };
   const QTY_KEY = { temp: 'qTemp', hum: 'qHum', enth: 'qEnth', vol: 'qVol', dens: 'qDens', press: 'qPress', len: 'qLen', power: 'qPower', water: 'qWater' };
   /** Targets each process step accepts. */
-  const STEP_KEYS = { cool: ['t', 'W', 'RH', 'adpBf', 'adpT'], heat: ['t', 'RH'], hr: ['hrEff'], steam: ['W', 'RH'], adiabatic: ['t', 'W', 'RH'] };
-  const STEP_HINT = { cool: 'hintCool', heat: 'hintHeat', hr: 'hintHr', steam: 'hintSteam', adiabatic: 'hintAdiabatic' };
-  /** Coil model targets (only in the process step form): bypass factor, or outlet t, with an ADP. */
-  const STEP_EXTRA = { adpBf: { lk: 'kAdpBf', q: null, frac: true }, adpT: { lk: 'kAdpT', q: 'temp' }, hrEff: { lk: 'kHrEff', q: null } };
+  const STEP_KEYS = { cool: ['t', 'W', 'RH', 'adpBf', 'adpT'], heat: ['t', 'RH'], hr: ['hrEff'], steam: ['W', 'RH'], adiabatic: ['t', 'W', 'RH'], fan: ['fanDp', 'fanDt'], room: ['roomQs'] };
+  const STEP_HINT = { cool: 'hintCool', heat: 'hintHeat', hr: 'hintHr', steam: 'hintSteam', adiabatic: 'hintAdiabatic', fan: 'hintFan', room: 'hintRoom' };
+  /** Unit of a fan's pressure rise (stored in Pa) – inches of water with the IP pressure units. */
+  const dpUnit = () => (['psi', 'inHg'].includes(U.sym('press')) ? { sym: 'inH₂O', f: 1 / 249.089, d: 2 } : { sym: 'Pa', f: 1, d: 0 });
+  /** Unit of a temperature difference (stored in K). */
+  const dtUnit = () => ({ sym: U.sym('temp') === '°F' ? '°F' : 'K', f: U.toDelta('temp', 1), d: 1 });
+  /** Targets used only in the process step form: coil model (bypass factor, or outlet t, with an ADP), heat recovery, fan, room. u: own unit. */
+  const STEP_EXTRA = { adpBf: { lk: 'kAdpBf', q: null, frac: true }, adpT: { lk: 'kAdpT', q: 'temp' }, hrEff: { lk: 'kHrEff', q: null },
+    fanDp: { lk: 'kFanDp', u: dpUnit }, fanDt: { lk: 'kFanDt', u: dtUnit }, roomQs: { lk: 'kRoomQs', q: 'power' } };
   const isAdpKey = k => k === 'adpBf' || k === 'adpT';
   const propDef = key => PROPS[key] || STEP_EXTRA[key];
-  const unitOf = key => { const d = propDef(key); return d.q ? U.sym(d.q) : (d.frac ? '–' : '%'); };
-  const toDisp = (key, si) => { const d = propDef(key); return d.q ? U.to(d.q, si) : (d.frac ? si : si * 100); };
-  const fromDisp = (key, v) => { const d = propDef(key); return d.q ? U.from(d.q, v) : (d.frac ? v : v / 100); };
-  const decOf = key => { const d = propDef(key); return d.q ? U.decimals(d.q) : (d.frac ? 2 : 1); };
+  const unitOf = key => { const d = propDef(key); return d.u ? d.u().sym : d.q ? U.sym(d.q) : (d.frac ? '–' : '%'); };
+  const toDisp = (key, si) => { const d = propDef(key); return d.u ? si * d.u().f : d.q ? U.to(d.q, si) : (d.frac ? si : si * 100); };
+  const fromDisp = (key, v) => { const d = propDef(key); return d.u ? v / d.u().f : d.q ? U.from(d.q, v) : (d.frac ? v : v / 100); };
+  const decOf = key => { const d = propDef(key); return d.u ? d.u().d : d.q ? U.decimals(d.q) : (d.frac ? 2 : 1); };
 
   const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const escAttr = s => esc(s).replace(/"/g, '&quot;');
 
   /* ---------- points & sequences helpers ---------- */
+  const isType = (pt, type) => !!pt.step && pt.step.type === type;
   const idxOf = id => S.points.findIndex(q => q.id === id);
   const name = i => S.points[i].name || String(i + 1);
   const nameById = id => name(idxOf(id));
@@ -272,14 +278,14 @@
   const seqName = q => q.name || tr('seqDefault', { n: S.seqs.indexOf(q) + 1 });
   /** Types of a sequence and the colour of their process lines (contrast ≥ 3:1 on white, apart from the chart's own line colours). */
   const SEQ_TYPES = { heat: '#c62828', cool: '#0288d1', coolDehum: '#3949ab', dehum: '#00897b', hum: '#2e7d32', heatHum: '#e65100', vent: '#616161', other: '#8e24aa' };
-  /** Type detected from the processes of a sequence (mixing steps only count when there is nothing else). */
+  /** Type detected from the processes of a sequence (mixing, fan and room only count when there is nothing else). */
   function autoType(q) {
     const c = new Set();
     let mixing = false;
     for (let k = 1; k < q.pts.length; k++) {
       const a = S.points[idxOf(q.pts[k - 1])], b = S.points[idxOf(q.pts[k])];
       if (!a || !b) continue;
-      if (b.mix) { mixing = true; continue; }
+      if (b.mix || isType(b, 'fan') || isType(b, 'room')) { mixing = true; continue; }
       c.add(P.classify(a, b));
     }
     const has = (...k) => k.some(x => c.has(x));
@@ -404,10 +410,11 @@
     }).join('');
   }
 
-  /** Name of the process a → b in the tables: heat recovery by its step type, all others by what the air does. */
-  const procName = (a, b) => (b.step && b.step.type === 'hr' ? tr('btnHr') : tr('k_' + P.classify(a, b)));
-  /** Does a → b have a coil ADP? Only a cooling & dehumidifying process that is not heat recovery or mixing. */
-  const isCoil = (a, b) => !b.mix && !(b.step && b.step.type === 'hr') && P.classify(a, b) === 'coolDehum';
+  /** Steps shown by their own name in the tables, not by what the air does (and never a cooling coil). */
+  const isNamed = b => ['hr', 'fan', 'room'].some(x => isType(b, x));
+  const procName = (a, b) => tr(isNamed(b) ? TYPE_LABEL[b.step.type] : 'k_' + P.classify(a, b));
+  /** Does a → b have a coil ADP? Only a cooling & dehumidifying process that is not heat recovery, a room or mixing. */
+  const isCoil = (a, b) => !b.mix && !isNamed(b) && P.classify(a, b) === 'coolDehum';
   /** ADP and bypass factor cells of a process a → b (only for cooling & dehumidifying). */
   function adpCells(a, b) {
     if (!isCoil(a, b)) return '<td></td><td></td>';
@@ -442,7 +449,8 @@
       }
       return r + '</tr>';
     };
-    // mixing is adiabatic: no heat or water flow (the totals of Q are those of the other steps)
+    // mixing is adiabatic: no heat or water flow; the loads of a room are not a power of the unit: the totals of Q leave both out
+    const hasRoom = pairs.some(([, b]) => isType(b, 'room'));
     let sDt = 0, sDW = 0, sDh = 0, sDhs = 0, n = 0, qDh = 0, qDhs = 0, qDW = 0;
     for (let k = 1; k < q.pts.length; k++) {
       const [a, b] = pairs[k - 1];
@@ -451,14 +459,14 @@
       const dhs = (1.006 + 1.86 * (a.W + b.W) / 2) * dt;
       const mixing = !!b.mix;
       sDt += dt; sDW += dW; sDh += dh; sDhs += dhs; n++;
-      if (!mixing) { qDh += dh; qDhs += dhs; qDW += dW; }
+      if (!mixing && !isType(b, 'room')) { qDh += dh; qDhs += dhs; qDW += dW; }
       const bad = ptErr.has(b.id) ? `<span class="warn" title="${escAttr(ptErr.get(b.id))}">⚠ </span>` : '';
       html += row(`${bad}${esc(nameById(q.pts[k - 1]))} → ${esc(nameById(q.pts[k]))}`, esc(mixing ? tr('btnMix') : procName(a, b)), dt, dW, dh, dhs, '',
         hasCoil && !mixing ? adpCells(a, b) : '', mixing);
     }
     if (n > 1) html += row(esc(tr('total')), '', sDt, sDW, sDh, sDhs, 'total');
     // the energy balance convention, visible on screen and in the printout
-    return html + '</tbody></table>' + (hasFlow ? `<p class="hint q-note">${esc(tr('qNote'))}</p>` : '');
+    return html + '</tbody></table>' + (hasFlow ? `<p class="hint q-note">${esc(tr('qNote') + (hasRoom && n > 1 ? ' ' + tr('qNoteRoom') : ''))}</p>` : '');
   }
 
   function refresh() {
@@ -849,7 +857,72 @@
     }
     const st = pt.step;
     if (!isFinite(st.val)) throw codeErr('errNumbers');
-    return P.processStep(st.type, prev, st.key, st.val, pressure(), Object.assign({ rhMax: seqRh(q), adp: st.adp, tRef: st.tRef }, st.type === 'hr' ? hrOpts(st, q) : {}));
+    return P.processStep(st.type, prev, st.key, st.val, pressure(), Object.assign({ rhMax: seqRh(q), adp: st.adp, tRef: st.tRef, eta: st.eta },
+      st.type === 'hr' ? hrOpts(st, q) : {}, st.type === 'room' ? Object.assign(roomLoad(st), { m: massFlow(q) }) : {}));
+  }
+  /* ---------- room: loads, and the supply air or airflow for a wanted room state ---------- */
+  /** Loads of a room step: qs [kW] with ql [kW] or mw [kg/s]. */
+  const roomLoad = st => (st.lkind === 'water' ? { qs: st.val, mw: st.lat } : { qs: st.val, ql: st.lat });
+  /** Airflow of sequence q (SI, in its own kind: volume at the reference point, or dry-air mass) for the mass flow m. */
+  function flowFor(q, m, pt, room) {
+    if (U.def('flow').kind === 'mass') return m;
+    const ref = ptById(q.pts[Math.min(q.flow.ref, q.pts.length - 1)]), s = ref === pt ? room : ref;
+    return m * P.specVolume(s.t, s.W, pressure());
+  }
+  /** For the wanted room state of a room step after point prev: sup = supply air needed at the airflow of q; m, flow, room = airflow needed with the present supply air (null: not possible). */
+  function roomNeeds(pt, prev, q) {
+    const st = pt.step, L = roomLoad(st), p = pressure(), r = { sup: null, m: NaN };
+    if (!isFinite(st.tRoom)) return r;
+    if (validRh(st.rhRoom)) {
+      try {
+        const neg = { qs: -L.qs, ql: -L.ql, mw: -L.mw };
+        const s = P.roomState({ t: st.tRoom, W: P.wFromRH(st.tRoom, st.rhRoom, p) }, neg, massFlow(q), p);
+        if (P.liquid(s.t, s.W, p) < FOG_MIN) r.sup = s;
+      } catch (e) { /* not possible */ }
+    }
+    try {
+      const m = P.roomFlow(prev, st.tRoom, L);
+      r.room = P.roomState(prev, L, m, p);
+      r.m = m;
+      r.flow = flowFor(q, m, pt, r.room);
+    } catch (e) { /* not possible */ }
+    return r;
+  }
+  /** Take the airflow needed for the wanted room temperature as the airflow of the sequence. */
+  function useRoomFlow(pt, q) {
+    const prev = ptById(q.pts[q.pts.indexOf(pt.id) - 1]);
+    // the supply air and the reference point can depend on the airflow (heat recovery, room): a few rounds
+    for (let i = 0; i < 8; i++) {
+      const r = roomNeeds(pt, prev, q);
+      if (!isFinite(r.m)) return;
+      const d = U.decimals('flow'), v = +U.to('flow', r.flow).toFixed(d);
+      q.flow.kind = U.def('flow').kind;
+      q.flow.val = v > 0 ? U.from('flow', v) : r.flow;
+      recalcAll();
+    }
+  }
+  /** Text of the row: room SHR, supply air and airflow needed for the wanted room state. */
+  function roomText(pt, prev, q) {
+    const st = pt.step, r = roomNeeds(pt, prev, q), p = pressure(), out = [];
+    const T = t => `${fmt(U.to('temp', t), 1)} ${U.sym('temp')}`, X = W => `${fmt(U.to('hum', W), U.decimals('hum'))} ${U.sym('hum')}`;
+    const F = s => fmt(P.state(s.t, s.W, p).RH * 100, 0);
+    if (!isFinite(st.tRoom)) return { text: tr('roomNoWish'), can: false };
+    const m = massFlow(q);
+    if (isFinite(m) && validRh(st.rhRoom)) {
+      out.push(r.sup ? tr('roomSupply', { t: T(r.sup.t), f: F(r.sup), x: X(r.sup.W) }) : tr('roomSupplyNo'));
+    }
+    out.push(isFinite(r.m) ? tr('roomFlow', { r: T(st.tRoom), v: `${fmt(U.to('flow', r.flow), U.decimals('flow'))} ${U.sym('flow')}`, f: F(r.room) })
+      : tr('roomFlowNo', { r: T(st.tRoom) }));
+    return { text: out.join(' '), can: isFinite(r.m) };
+  }
+  /** Fan: temperature rise, power taken up and specific fan power. */
+  function fanText(pt, prev, q) {
+    const st = pt.step, m = massFlow(q), u = dtUnit(), p = pressure();
+    if (ptErr.has(pt.id)) return '';
+    let s = tr('fanRise', { t: `${fmt((pt.t - prev.t) * u.f, 2)} ${u.sym}` });
+    if (isFinite(m)) { const w = m * (P.hTotal(pt.t, pt.W, p) - P.hTotal(prev.t, prev.W, p)); s += ' ' + tr('fanPower', { w: `${fmt(U.to('power', w), U.decimals('power'))} ${U.sym('power')}` }); }
+    if (st.key === 'fanDp') s += ' ' + tr('fanSfp', { w: fmt(st.val / st.eta, 0) });
+    return s;
   }
   /* ---------- heat recovery: the other air stream (extract air) and the airflows ---------- */
   const HR_HX = ['counter', 'cross', 'wheel'];
@@ -881,9 +954,13 @@
       return Object.assign(P.heatRecovery(prev, st.val, hrOther(st), pressure(), o), { o });
     } catch (e) { return null; }
   }
-  /** Recalculate every step and mixing point (repeated while mixtures of other sequences still change). Returns warnings. */
+  /**
+   * Recalculate every step and mixing point. Returns warnings. Repeated while something still changes: mixtures with other
+   * sequences, and loops (room air returned to a mixing step of its own sequence), which settle in the balanced state.
+   */
   function recalcAll() {
-    for (let pass = 0; pass <= S.seqs.length; pass++) {
+    const MAX = 400;
+    for (let pass = 0; pass <= MAX; pass++) {
       let changed = false;
       ptErr.clear();
       for (const q of S.seqs) {
@@ -893,7 +970,10 @@
           if (!pt || !prev || !(pt.step || pt.mix)) continue;
           try {
             const r = calcPoint(pt, prev, q);
-            if (Math.abs(r.t - pt.t) > 1e-9 || Math.abs(r.W - pt.W) > 1e-12) { pt.t = r.t; pt.W = r.W; changed = true; }
+            if (Math.abs(r.t - pt.t) > 1e-9 || Math.abs(r.W - pt.W) > 1e-12) {
+              if (pass === MAX && Math.abs(r.t - pt.t) > 1e-3) throw codeErr('errLoop');
+              pt.t = r.t; pt.W = r.W; changed = true;
+            }
           } catch (e) { ptErr.set(pt.id, errText(e)); }
         }
       }
@@ -928,6 +1008,7 @@
     if (type === 'heat') return { k: 't', v: Math.round(from.t + 10) };
     if (type === 'hr') return { k: 'hrEff', v: 0.7 };
     if (type === 'cool') return { k: 't', v: from.t > 19 ? 14 : Math.round(from.t - 5) };
+    if (type === 'fan') return { k: 'fanDp', v: 1000 };
     if (type === 'steam') return { k: 'RH', v: Math.min(0.95, Math.round(rh * 100 + 20) / 100) };
     return { k: 'RH', v: rh < 0.85 ? 0.9 : 0.95 };
   }
@@ -949,23 +1030,35 @@
       pt.mix = { a: prev.id, b: b.id, va: 1000, vb: 1000, unit: QUANTITIES.flow.units[S.mixUnit] ? S.mixUnit : 'm³/h' };
       return;
     }
+    if (type === 'room') {
+      // cooling (24 °C, 50 %) or heating (22 °C, 40 %); a sensible load that suits the airflow, a quarter of it latent
+      const q = seqOfPoint(pt.id), m = q ? massFlow(q) : NaN, warm = prev.t >= 24;
+      const tRoom = warm ? 22 : 24, r1 = v => Math.round(v * 10) / 10;
+      const qs = (isFinite(m) && r1(m * 1.02 * (tRoom - prev.t))) || (warm ? -5 : 5);
+      pt.step = { from: prev.id, type, key: 'roomQs', val: qs, lkind: 'power', lat: r1(Math.abs(qs) / 4), tRoom, rhRoom: warm ? 0.4 : 0.5 };
+      return;
+    }
     const sg = suggestTarget(type, prev);
     pt.step = { from: prev.id, type, key: sg.k, val: sg.v };
     // the other air stream: typical extract air 22 °C / 40 %, sensible only, efficiency at the real airflows
     if (type === 'hr') Object.assign(pt.step, { tRef: 22, rhRef: 0.4, etaX: 0, basis: 'real', hx: 'cross' });
+    if (type === 'fan') pt.step.eta = 0.6;
   }
 
   /* ---------- sequence list (side panel) ---------- */
   /** Rows whose details are shown: 's<sequence id>' (sequence settings) or 'p<point id>' (start point or step). */
   const open = new Set();
-  const PROC_TYPES = ['heat', 'cool', 'hr', 'steam', 'adiabatic', 'mix', 'state'];
-  const TYPE_LABEL = { heat: 'btnHeat', cool: 'btnCool', hr: 'btnHr', steam: 'btnSteam', adiabatic: 'btnAdiabatic', mix: 'btnMix', state: 'btnState' };
-  const TYPE_SUB = { heat: 'subHeat', cool: 'subCool', hr: 'subHr', steam: 'subSteam', adiabatic: 'subAdiabatic', mix: 'subMix', state: 'subState' };
-  const TYPE_TITLE = { heat: 'ptHeat', cool: 'ptCool', hr: 'ptHr', steam: 'ptSteam', adiabatic: 'ptAdiabatic', mix: 'ptMix', state: 'ptState' };
-  const KEY_SYM = { t: 't', RH: 'φ', W: 'x', adpBf: 'BF', adpT: 't', hrEff: 'η' };
+  const PROC_TYPES = ['heat', 'cool', 'hr', 'steam', 'adiabatic', 'mix', 'fan', 'room', 'state'];
+  const TYPE_LABEL = { heat: 'btnHeat', cool: 'btnCool', hr: 'btnHr', steam: 'btnSteam', adiabatic: 'btnAdiabatic', mix: 'btnMix', fan: 'btnFan', room: 'btnRoom', state: 'btnState' };
+  const TYPE_SUB = { heat: 'subHeat', cool: 'subCool', hr: 'subHr', steam: 'subSteam', adiabatic: 'subAdiabatic', mix: 'subMix', fan: 'subFan', room: 'subRoom', state: 'subState' };
+  const TYPE_TITLE = { heat: 'ptHeat', cool: 'ptCool', hr: 'ptHr', steam: 'ptSteam', adiabatic: 'ptAdiabatic', mix: 'ptMix', fan: 'ptFan', room: 'ptRoom', state: 'ptState' };
+  const KEY_SYM = { t: 't', RH: 'φ', W: 'x', adpBf: 'BF', adpT: 't', hrEff: 'η', fanDp: 'Δp', fanDt: 'Δt', roomQs: 'Q_s' };
   const label = pt => name(idxOf(pt.id));
   const badge = pt => `<span class="badge" style="--pc:${Chart.POINT_COLORS[idxOf(pt.id) % Chart.POINT_COLORS.length]}">${esc(label(pt))}</span>`;
   const valTxt = (k, v) => { const u = unitOf(k); return fmt(toDisp(k, v), decOf(k)) + (u === '–' ? '' : ' ' + u); };
+  /** Latent load of a room step: quantity (power or water flow) and its number. */
+  const latQ = st => (st.lkind === 'water' ? 'water' : 'power');
+  const latTxt = st => fmt(U.to(latQ(st), st.lat), U.decimals(latQ(st)));
   const fid = (key, f) => `f-${key}-${f}`;
   const fld = (body, f) => body.querySelector(`[data-f="${f}"]`);
   /** Short state of a point: t · φ · x. */
@@ -985,6 +1078,8 @@
     let t = `${tr(TYPE_LABEL[kind])} · ${KEY_SYM[st.key]} = ${valTxt(st.key, st.val)}`;
     if (isAdpKey(st.key)) t += ` · ADP ${valTxt('adpT', st.adp)}`;
     if (kind === 'hr' && st.etaX > 0) t += ` · η_x = ${fmt(st.etaX * 100, 0)} %`;
+    if (st.key === 'fanDp') t += ` · η = ${fmt(st.eta * 100, 0)} %`;
+    if (kind === 'room') t += ` · ${st.lkind === 'water' ? 'ṁ_w' : 'Q_l'} = ${latTxt(st)} ${U.sym(latQ(st))}`;
     if (st.key === 'hrEff') t += ` · ${tr('stepTref')} ${valTxt('adpT', st.tRef)}`;
     return t;
   }
@@ -1086,6 +1181,16 @@
       `<input type="text" inputmode="decimal" data-f="eflow" id="${fid(key, 'eflow')}" value="${eTxt}" placeholder="${escAttr(tr('hrEFlowSame'))}"><span class="unit">${esc(U.sym('flow'))}</span></div>` +
       `<p class="hint" data-out="hr"></p>`;
   }
+  /** Room: latent or moisture load, the wanted room state, what is needed for it. */
+  function roomFields(st, key) {
+    const u = latQ(st), num = isFinite(st.lat) ? fmtInput(U.to(u, st.lat), U.decimals(u)) : '';
+    return `<div class="pair"><select data-f="lkind" aria-label="${escAttr(tr('roomLatKind'))}">` +
+      ['power', 'water'].map(k => `<option value="${k}"${k === u ? ' selected' : ''}>${esc(tr('roomLat_' + k))}</option>`).join('') + '</select>' +
+      `<input type="text" inputmode="decimal" data-f="lat" id="${fid(key, 'lat')}" value="${num}" aria-label="${escAttr(tr('roomLat_' + u))}"><span class="unit">${esc(U.sym(u))}</span></div>` +
+      unitRow(key, 'troom', tr('roomT'), isFinite(st.tRoom) ? fmtInput(U.to('temp', st.tRoom), 1) : '', U.sym('temp'), tr('roomWishTitle')) +
+      unitRow(key, 'rhroom', tr('roomRh'), validRh(st.rhRoom) ? fmtInput(st.rhRoom * 100, 0) : '', '%', tr('roomWishTitle')) +
+      `<p class="hint" data-out="room"></p><button type="button" class="small" data-act="room-flow">${esc(tr('roomUseFlow'))}</button>`;
+  }
   function stepBody(q, pt, key) {
     const kind = kindOf(pt);
     let h = `<fieldset class="proc-types"><legend>${esc(tr('stepType'))}</legend>` + PROC_TYPES.map(t =>
@@ -1095,10 +1200,13 @@
     else if (kind === 'mix') h += mixFields(pt, key);
     else {
       const st = pt.step;
-      h += `<div class="field"><span class="flabel">${esc(tr('targetLbl'))}</span>${pairHTML(key, 'key', 'val', st.key, st.val, STEP_KEYS[kind], tr('targetLbl'))}</div>`;
+      h += `<div class="field"><span class="flabel">${esc(tr(kind === 'room' ? 'roomLoads' : kind === 'fan' ? 'fanLbl' : 'targetLbl'))}</span>${pairHTML(key, 'key', 'val', st.key, st.val, STEP_KEYS[kind], tr('targetLbl'))}</div>`;
       if (kind === 'cool' && isAdpKey(st.key)) h += unitRow(key, 'adp', tr('stepAdp'), isFinite(st.adp) ? fmtInput(U.to('temp', st.adp), 1) : '', U.sym('temp'), tr('adpTitle'));
       if (st.key === 'hrEff') h += unitRow(key, 'tref', tr('stepTref'), isFinite(st.tRef) ? fmtInput(U.to('temp', st.tRef), 1) : '', U.sym('temp'), tr('trefTitle'));
       if (kind === 'hr') h += hrFields(q, st, key);
+      if (st.key === 'fanDp') h += unitRow(key, 'feta', tr('fanEta'), isFinite(st.eta) ? fmtInput(st.eta * 100, 1) : '', '%', tr('fanEtaTitle'));
+      if (kind === 'fan') h += '<p class="hint" data-out="fan"></p>';
+      if (kind === 'room') h += roomFields(st, key);
       if (kind === 'cool' && !isAdpKey(st.key)) h += field(key, 'rhmax', tr('stepRhMax'), `<select data-f="rhmax" id="${fid(key, 'rhmax')}">${rhMaxOptions(seqRh(q))}</select>`, tr('seqRhMaxTitle'));
     }
     h += nameField(key, pt) + outLines(key);
@@ -1172,6 +1280,16 @@
               (r.out.t < 0 ? ' ' + tr('hrFrost') : '');
           }
           hrOut.textContent = txt;
+        }
+        const extra = body && body.querySelector('[data-out="fan"], [data-out="room"]');
+        if (extra) {
+          const q = seqOfPoint(pt.id), prev = ptById(q.pts[q.pts.indexOf(pt.id) - 1]);
+          if (extra.dataset.out === 'fan') extra.textContent = fanText(pt, prev, q);
+          else {
+            const r = roomText(pt, prev, q);
+            extra.textContent = r.text;
+            body.querySelector('[data-act="room-flow"]').disabled = !r.can;
+          }
         }
         const m = body && body.querySelector('[data-msg]');
         if (m && !m.dataset.input) m.textContent = ptErr.get(pt.id) || '';
@@ -1253,7 +1371,20 @@
         if (!(ef >= 0)) throw codeErr('errFlow');
         hr = { rhRef: rh / 100, etaX: ex / 100, eFlow: U.from('flow', ef), eKind: U.def('flow').kind };
       }
+      let more = null;
+      if (fld(body, 'feta')) {
+        const e = numOf(body, 'feta');
+        if (!(e > 0 && e <= 100)) throw codeErr('errEff');
+        more = { eta: e / 100 };
+      }
+      if (kind === 'room') {
+        // the wanted room state may be left empty
+        const opt = f => (fld(body, f).value.trim() === '' ? null : numOf(body, f)), t = opt('troom'), rh = opt('rhroom');
+        if (rh !== null && !(rh > 0 && rh <= 100)) throw codeErr('errRH');
+        more = { lat: U.from(latQ(st), numOf(body, 'lat')), tRoom: t === null ? undefined : U.from('temp', t), rhRoom: rh === null ? undefined : rh / 100 };
+      }
       st.key = r.k; st.val = r.v;
+      if (more) Object.assign(st, more);
       if (isFinite(adp)) st.adp = adp; else delete st.adp;
       if (isFinite(tRef)) st.tRef = tRef; else delete st.tRef;
       if (hr) Object.assign(st, hr);
@@ -1350,6 +1481,13 @@
       return;
     }
     const pt = ptById(+row.dataset.pt), k = +row.dataset.k;
+    if (act === 'room-flow') {
+      useRoomFlow(pt, q);
+      msg('seq-msg', tr('msgRoomFlow', { s: seqName(q), v: `${fmt(U.to('flow', q.flow.val), U.decimals('flow'))} ${U.sym('flow')}` }), true);
+      refresh();
+      focusRow(key, '[data-act="room-flow"]');
+      return;
+    }
     if (act === 'del-step') {
       const L = label(pt);
       removePoints(new Set([pt.id]));
@@ -1404,7 +1542,9 @@
       // a new target starts from the step's current result, so the point does not jump
       const st = pt.step, k = el.value, s = P.state(pt.t, pt.W, p);
       st.key = k;
-      if (PROPS[k]) st.val = s[k];
+      if (k === 'fanDt') st.val = Math.max(0, pt.t - prev.t);
+      else if (k === 'fanDp') { if (!(st.eta > 0)) st.eta = 0.6; st.val = fanDpFor(st, prev, pt.t); }
+      else if (PROPS[k]) st.val = s[k];
       else if (k === 'hrEff') { st.val = 0.7; if (!isFinite(st.tRef)) st.tRef = 22; }
       else {
         if (!isFinite(st.adp)) st.adp = Math.round(Math.min(10, P.dewPoint(prev.W, p) - 3));
@@ -1428,7 +1568,11 @@
       S.mixUnit = el.value;
     } else if (f === 'funit') { changeUnits({ flow: el.value }); focusRow(key, '[data-f="funit"]'); return; }
     else if (f === 'fref') q.flow.ref = +el.value;
-    else if (f === 'basis') pt.step.basis = el.value === 'equal' ? 'equal' : 'real';
+    else if (f === 'lkind') {
+      // the same load in the other quantity: Q_l = ṁ_w·(2501 + 1,86·t̄)
+      const st = pt.step, r = 2501 + 1.86 * (prev.t + pt.t) / 2, kind = el.value === 'water' ? 'water' : 'power';
+      if (kind !== latQ(st)) { const d = U.decimals(kind); st.lkind = kind; st.lat = U.from(kind, +U.to(kind, kind === 'water' ? st.lat / r : st.lat * r).toFixed(d)); }
+    } else if (f === 'basis') pt.step.basis = el.value === 'equal' ? 'equal' : 'real';
     else if (f === 'hx') pt.step.hx = HR_HX.includes(el.value) ? el.value : 'cross';
     else if (f === 'stype') q.type = el.value;
     else if (f === 'rhmax') { q.rhMax = +el.value / 100; S.coilRhMax = q.rhMax; }
@@ -1619,8 +1763,13 @@
   let suppressClick = false;
   let pickedAt = -1e9;   // time of the last point picked by a click (its click event is then ignored)
 
+  /** Pressure rise [Pa] of a fan step that heats the air from prev to temperature t. */
+  function fanDpFor(st, prev, t) {
+    const one = P.fanOutlet(prev, 1000, st.eta, pressure()) - prev.t;   // proportional to the pressure rise
+    return Math.max(0, Math.round((t - prev.t) / one * 1000));
+  }
   /**
-   * Dragging a process step point: only its target changes (t, W, φ, bypass factor, heat recovery efficiency), the point
+   * Dragging a process step point: only its target changes (t, W, φ, bypass factor, heat recovery efficiency, fan rise, sensible room load), the point
    * stays on its process. val for the pointer position d (SI), or NaN when the target has no meaning there.
    */
   function dragTarget(pt, prev, q, d) {
@@ -1629,6 +1778,9 @@
       case 't': case 'adpT': return d.t;
       case 'W': return Math.max(0, d.W);
       case 'RH': return Math.max(0.01, Math.min(1, P.relHum(d.t, Math.min(Math.max(0, d.W), Ws), p)));
+      case 'fanDt': return Math.max(0, d.t - prev.t);
+      case 'fanDp': return fanDpFor(st, prev, d.t);
+      case 'roomQs': return massFlow(q) * (1.006 + 1.86 * (prev.W + pt.W) / 2) * (d.t - prev.t);   // the latent load stays
       case 'adpBf': {
         const A = P.adpPoint(prev, st.adp, p), h0 = P.enthalpy(prev.t, prev.W), t = Math.min(prev.t, Math.max(A.t, d.t));
         const bf = P.bisect(k => P.tFromHW(A.h + k * (h0 - A.h), A.W + k * (prev.W - A.W)) - t, 0, 1, 1e-12);
