@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Psychrometric chart &amp; h-x diagram</title>
   <!-- ?v= is the app version (kept equal to package.json by the tests): a new release never mixes with cached old files -->
-  <link rel="stylesheet" href="css/style.css?v=1.10.0">
+  <link rel="stylesheet" href="css/style.css?v=1.11.0">
 </head>
 <body>
   <a class="skip-link" href="#chart-panel" data-i18n="skipToChart">Skip to chart</a>
@@ -202,23 +202,38 @@
   <dialog id="calc" class="calc" aria-labelledby="calc-title">
     <div class="calc-head"><h2 id="calc-title" data-i18n="calcTitle">Calculator</h2>
       <button type="button" id="calc-close" class="icon" data-i18n-title="calcClose" data-i18n-aria="calcClose">✕</button></div>
-    <div id="calc-body"></div>
-    <p class="msg" id="calc-msg" role="status"></p>
-    <p class="hint" data-i18n="calcHint"></p>
-    <div class="calc-foot"><button type="button" id="calc-use" data-i18n="calcUse">Add as start point of a new sequence</button>
-      <span class="hint" id="calc-note"></span></div>
+    <div class="calc-tabs" role="tablist" aria-labelledby="calc-title">
+      <button type="button" role="tab" id="calc-tab-air" aria-controls="calc-pane-air" aria-selected="true" data-i18n="calcTabAir">Air state</button>
+      <button type="button" role="tab" id="calc-tab-room" aria-controls="calc-pane-room" aria-selected="false" tabindex="-1" data-i18n="calcTabRoom">Room needs</button>
+    </div>
+    <div class="calc-pane" id="calc-pane-air" role="tabpanel" aria-labelledby="calc-tab-air">
+      <div class="calc-scroll">
+        <div id="calc-body"></div>
+        <p class="msg" id="calc-msg" role="status"></p>
+        <p class="hint" data-i18n="calcHint"></p>
+      </div>
+      <div class="calc-foot"><button type="button" id="calc-use" data-i18n="calcUse">Add as start point of a new sequence</button>
+        <span class="hint" id="calc-note"></span></div>
+    </div>
+    <div class="calc-pane" id="calc-pane-room" role="tabpanel" aria-labelledby="calc-tab-room" hidden>
+      <div class="calc-scroll" id="rn-body"></div>
+      <div id="rn-res"></div>
+      <p class="msg" id="rn-msg" role="status"></p>
+      <div class="calc-foot" id="rn-foot"></div>
+    </div>
   </dialog>
 
   <div id="sr-status" class="sr-only" role="status" aria-live="polite"></div>
   <div id="sr-alert" class="sr-only" role="alert"></div>
   <div id="print-view"></div>
 
-  <script src="js/i18n.js?v=1.10.0"></script>
-  <script src="js/psychro.js?v=1.10.0"></script>
-  <script src="js/calc.js?v=1.10.0"></script>
-  <script src="js/comfort.js?v=1.10.0"></script>
-  <script src="js/units.js?v=1.10.0"></script>
-  <script src="js/chart.js?v=1.10.0"></script>
-  <script src="js/app.js?v=1.10.0"></script>
+  <script src="js/i18n.js?v=1.11.0"></script>
+  <script src="js/psychro.js?v=1.11.0"></script>
+  <script src="js/calc.js?v=1.11.0"></script>
+  <script src="js/roomneeds.js?v=1.11.0"></script>
+  <script src="js/comfort.js?v=1.11.0"></script>
+  <script src="js/units.js?v=1.11.0"></script>
+  <script src="js/chart.js?v=1.11.0"></script>
+  <script src="js/app.js?v=1.11.0"></script>
 </body>
 </html>

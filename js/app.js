@@ -3,13 +3,14 @@
   'use strict';
   const P = window.Psychro;
   const Comfort = window.Comfort;
+  const RN = window.RoomNeeds;
   const { QUANTITIES, PRESETS, Units } = window.PsyUnits;
   const Chart = window.PsyChart;
   const I18n = window.I18n;
   const tr = I18n.tr;
   const STORE_KEY = 'psychro-chart-v2';
   const OLD_KEY = 'psychro-chart-v1';   // saves of version 1.1 and older: read once, never written (kept as they were)
-  const VERSION = '1.10.0';   // keep equal to "version" in package.json (checked by the tests)
+  const VERSION = '1.11.0';   // keep equal to "version" in package.json (checked by the tests)
   const $ = id => document.getElementById(id);
 
   /* ---------- state ----------
@@ -911,6 +912,7 @@
     if (isFinite(m) && validRh(st.rhRoom)) {
       out.push(r.sup ? tr('roomSupply', { t: T(r.sup.t), f: F(r.sup), x: X(r.sup.W) }) : tr('roomSupplyNo'));
     }
+    if (!isFinite(r.m) && Math.abs(st.val) < 1e-9 && Math.abs(prev.t - st.tRoom) < 0.05) return { text: out.join(' '), can: false };   // no sensible load: t is right at any airflow
     out.push(isFinite(r.m) ? tr('roomFlow', { r: T(st.tRoom), v: `${fmt(U.to('flow', r.flow), U.decimals('flow'))} ${U.sym('flow')}`, f: F(r.room) })
       : tr('roomFlowNo', { r: T(st.tRoom) }));
     return { text: out.join(' '), can: isFinite(r.m) };
@@ -2488,6 +2490,7 @@
     calcRun(null);
     const d = $('calc');
     if (!d.open) d.showModal();
+    if ($('calc-pane-air').hidden) { rnMsg(''); rnBuild(); return; }   // the tab used last
     $('calc-t').focus();
     $('calc-t').select();
   }
@@ -2535,6 +2538,241 @@
     });
   }
 
+  /* ---------- calculator, second tab: room needs (supply and outdoor air by several methods) ---------- */
+  /* The room is kept in this browser (like the company data), not in the project: only "Use in …" changes the project. */
+  const RN_KEY = 'psychro-room-needs';
+  let R = (() => { try { return RN.clean(JSON.parse(localStorage.getItem(RN_KEY))); } catch (e) { return RN.clean(null); } })();
+  const rnOpen = new Set();
+  let rnSeq = null;   // id of the sequence to use the result in
+  const rnIp = () => U.sym('len') === 'ft';
+  const own = (sym, f, d) => () => ({ sym, f, d });
+  const ipOr = (si, ip) => () => { const [sym, f, d] = rnIp() ? ip : si; return { sym, f, d }; };
+  const qtyUnit = q => () => ({ sym: U.sym(q), f: U.def(q).f, o: U.def(q).o, d: U.decimals(q) });
+  /** Airflows are shown in the airflow unit; with a mass flow unit the typed ones are in m³/h. */
+  const volUnit = () => (U.def('flow').kind === 'vol' ? qtyUnit('flow')() : { sym: 'm³/h', f: 3600, d: 0 });
+  /** Number fields: text key and unit {sym, f, o, d} (shown = SI·f + o). */
+  const RN_FLD = {
+    n: ['rnPeople', own('', 1, 0)], a: ['rnArea', ipOr(['m²', 1, 1], ['ft²', 10.7639, 0])], hr: ['rnHeight', ipOr(['m', 1, 2], ['ft', 3.28084, 1])],
+    t: ['rnT', qtyUnit('temp')], rh: ['rnRh', own('%', 100, 1)], xr: ['rnXr', qtyUnit('hum')],
+    rp: ['rnRp', ipOr(['l/s', 1, 2], ['cfm', 2.11888, 1])], ra: ['rnRa', ipOr(['l/(s·m²)', 1, 2], ['cfm/ft²', 0.19685, 3])],
+    ppm: ['rnPpm', own('ppm', 1, 0)], gen: ['rnGen', own('l/h', 1, 1)], ach: ['rnAch', own('1/h', 1, 2)],
+    ws: ['rnWs', own('W', 1, 0)], ow: ['rnOther', ipOr(['W/m²', 1, 1], ['W/ft²', 0.092903, 2])], ok: ['rnOther', qtyUnit('power')], dt: ['rnDt', dtUnit],
+    wm: ['rnWm', own('g/h', 1, 0)], mw: ['rnMw', qtyUnit('water')], xs: ['rnXs', qtyUnit('hum')], ext: ['rnExt', volUnit],
+    pa: ['rnPa', ipOr(['m²', 1, 1], ['ft²', 10.7639, 0])], tw: ['rnTw', qtyUnit('temp')], xo: ['rnXo', qtyUnit('hum')],
+  };
+  const rnUnit = k => RN_FLD[k][1]();
+  const rnShow = k => { const u = rnUnit(k); return fmtInput(R[k] * u.f + (u.o || 0), u.d); };
+  /** An airflow [m³/s at the supply air state] in the airflow unit. */
+  function rnFlow(v, o) {
+    const mass = U.def('flow').kind === 'mass';
+    return `${fmt(U.to('flow', mass ? v / (o.supply / o.m) : v), U.decimals('flow'))} ${U.sym('flow')}`;
+  }
+  function rnCalc() { try { return RN.calculate(R, pressure()); } catch (e) { return { error: e }; } }
+  const rnNum = k => `<label><span>${esc(tr(RN_FLD[k][0]))}</span><span class="rn-num"><input type="text" inputmode="decimal" autocomplete="off" data-rn="${k}" value="${escAttr(rnShow(k))}"><span class="unit">${esc(rnUnit(k).sym)}</span></span></label>`;
+  const rnSel = (k, lk, list) => `<label${k === 'pk' ? ' class="wide"' : ''}><span>${esc(tr(lk))}</span><select data-rs="${k}">${list.map(([v, text]) => `<option value="${v}"${R[k] === v ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select></label>`;
+  /** Fields of a need, shown when its line is open. */
+  function rnMore(id) {
+    const g = (...x) => `<div class="rn-grid">${x.join('')}</div>`, hint = k => `<p class="hint">${esc(tr(k))}</p>`;
+    if (id === 'pool') return g(rnSel('pk', 'rnPool', RN.POOLS.map(k => [k, `${tr('rnPool_' + k)} (β = ${fmtInput(RN.BETA[k], 1)})`])), rnNum('pa'), rnNum('tw'), rnNum('xo')) + hint('rnHintPool');
+    if (id === 'pb') {
+      return g(rnSel('std', 'rnStd', [['EN', 'EN 16798-1'], ['ASHRAE', 'ASHRAE 62.1'], ['own', tr('rnOwn')]]),
+        R.std === 'EN' ? rnSel('cat', 'rnCatLbl', RN.CATS.map(c => [c, c])) : '', R.std === 'EN' ? rnSel('emi', 'rnEmi', RN.EMIS.map(e => [e, tr('rnEmi_' + e)])) : '',
+        rnNum('rp'), rnNum('ra')) + hint('rnHintPb');
+    }
+    if (id === 'co2') return g(rnNum('ppm'), rnNum('gen')) + hint('rnHintCo2');
+    if (id === 'si') return hint('rnHintSi');
+    if (id === 'ach') return g(rnNum('ach'), rnSel('achKind', 'rnAchKind', [['outdoor', tr('rnK_outdoor')], ['supply', tr('rnK_supply')]])) + hint('rnHintAch');
+    if (id === 'load') return g(rnNum(R.ou === 'm2' ? 'ow' : 'ok'), rnSel('ou', 'rnOtherUnit', [['m2', rnUnit('ow').sym], ['tot', rnUnit('ok').sym]]), rnNum('ws'), rnNum('dt')) + hint('rnHintLoad');
+    if (id === 'moist') return g(rnNum('wm'), rnNum('mw'), rnNum('xs')) + hint('rnHintMoist');
+    return g(rnNum('ext')) + hint('rnHintExt');
+  }
+  /** What a need is calculated from, in short. */
+  function rnSub(id, o) {
+    const u = k => `${rnShow(k)} ${rnUnit(k).sym}`.trim(), pw = v => `${fmt(U.to('power', v), U.decimals('power'))} ${U.sym('power')}`;
+    const water = v => `${fmt(U.to('water', v), 1)} ${U.sym('water')}`;
+    if (id === 'pool') return `VDI 2089 · ${water(o.evap)}`;
+    if (id === 'pb') return R.std === 'EN' ? `EN 16798-1 · ${tr('rnCat')} ${R.cat}` : R.std === 'ASHRAE' ? 'ASHRAE 62.1' : tr('rnOwn');
+    if (id === 'co2') return tr('rnSubCo2', { v: u('ppm') });
+    if (id === 'si') return tr('rnSi_' + RN.siRule(R));
+    if (id === 'ach') return tr('rnSubAch', { n: rnShow('ach') });
+    if (id === 'load') return o.needs.find(x => x.id === 'load').on ? `${pw(o.qs)} · ${tr(o.qs < 0 ? 'rnWarmer' : 'rnColder', { d: u('dt') })}` : tr('rnSubLoad');
+    if (id === 'moist') return o.needs.find(x => x.id === 'moist').on ? water(o.mw) : tr('rnSubMoist');
+    return tr('rnSubExt');
+  }
+  function rnMsg(text, ok, field) {
+    const m = $('rn-msg');
+    m.textContent = text || '';
+    m.classList.toggle('ok', !!ok);
+    $('rn-body').querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'));
+    if (field) { field.setAttribute('aria-invalid', 'true'); field.setAttribute('aria-describedby', 'rn-msg'); }
+  }
+  /** Results into the lines, tiles and text; the fields are not touched, so typing is never disturbed. */
+  function rnFill() {
+    const o = rnCalc();
+    $('rn-foot').querySelectorAll('button').forEach(b => { b.disabled = !(o.supply > 0); });
+    if (o.error) {
+      $('rn-body').querySelectorAll('.rn-v').forEach(e => { e.textContent = '–'; });
+      $('rn-body').querySelectorAll('.rn-need').forEach(e => e.classList.remove('top'));
+      $('rn-res').querySelectorAll('b').forEach(e => { e.textContent = '–'; });
+      $('rn-text').textContent = errText(o.error);
+      return;
+    }
+    for (const nd of o.needs) {
+      const el = $('rn-need-' + nd.id);
+      el.classList.toggle('off', !nd.on);
+      el.classList.toggle('top', nd.on && nd.id === o.bySupply);
+      el.querySelector('.rn-v').textContent = !nd.on ? '–' : nd.err ? '⚠' : o.supply > 0 ? rnFlow(nd.v, o) : fmt(0, 0);
+      el.querySelector('small').textContent = nd.err ? errText(nd.err) : rnSub(nd.id, o);
+      el.querySelector('.rn-kind').textContent = tr('rnK_' + nd.kind);
+    }
+    const some = o.supply > 0;
+    $('rn-sup').textContent = some ? rnFlow(o.supply, o) : '–';
+    $('rn-out').textContent = some ? rnFlow(o.outdoor, o) : '–';
+    $('rn-share').textContent = some ? `${fmt(o.share * 100, 0)} %` : '–';
+    const nm = id => tr('rnN_' + id), text = [];
+    if (!some) text.push(tr('rnNothing'));
+    else {
+      text.push(o.bySupply === o.byOutdoor ? tr('rnByBoth', { a: nm(o.bySupply) }) : o.byOutdoor ? tr('rnBy', { a: nm(o.bySupply), b: nm(o.byOutdoor) }) : tr('rnBySupply', { a: nm(o.bySupply) }));
+      text.push(tr('rnLoads', { q: `${fmt(U.to('power', o.qs), U.decimals('power'))} ${U.sym('power')}`, w: `${fmt(U.to('water', o.mw), U.decimals('water'))} ${U.sym('water')}` }));
+      text.push(o.sup ? tr('rnSupState', { s: stateSum(o.sup) }) : tr('rnNoSup'));
+    }
+    $('rn-text').textContent = text.join(' ');
+  }
+  function rnBuild() {
+    const pool = R.type === 'pool', ids = RN.NEEDS.filter(id => id !== 'pool' || pool);
+    $('rn-body').innerHTML = `<h3>${esc(tr('rnRoom'))}</h3><div class="rn-grid">` +
+      rnSel('type', 'rnType', Object.keys(RN.TYPES).map(k => [k, tr('rnT_' + k)])) + ['n', 'a', 'hr', 't', pool ? 'xr' : 'rh'].map(rnNum).join('') + '</div>' +
+      `<h3>${esc(tr('rnNeeds'))}</h3>` + ids.map(id => {
+        const op = rnOpen.has(id), n = tr('rnN_' + id);
+        return `<div class="rn-need" id="rn-need-${id}"><div class="rn-line"><input type="checkbox" data-ron="${id}"${R.on[id] ? ' checked' : ''} aria-label="${escAttr(n)}">` +
+          `<button type="button" class="rn-name" data-rx="${id}" aria-expanded="${op}" aria-controls="rn-more-${id}"><b>${esc(n)}</b><small></small></button>` +
+          `<span class="rn-kind"></span><span class="rn-v"></span></div><div class="rn-more" id="rn-more-${id}"${op ? '' : ' hidden'}>${op ? rnMore(id) : ''}</div></div>`;
+      }).join('') + `<p class="hint">${esc(tr('rnHint'))}</p>`;
+    $('rn-res').innerHTML = `<div class="rn-tiles"><div><small>${esc(tr('rnK_supplyAir'))}</small><b id="rn-sup"></b></div><div><small>${esc(tr('rnK_outdoorAir'))}</small><b id="rn-out"></b></div>` +
+      `<div><small>${esc(tr('rnShare'))}</small><b id="rn-share"></b></div></div><p class="hint" id="rn-text"></p>`;
+    const seqs = S.seqs.filter(q => !q.egg);
+    if (!seqs.some(q => q.id === rnSeq)) rnSeq = seqs.length ? seqs[0].id : null;
+    $('rn-foot').innerHTML = (seqs.length ? `<button type="button" class="primary" data-ruse="seq">${esc(seqs.length > 1 ? tr('rnUseIn') : tr('rnUse', { s: seqName(seqs[0]) }))}</button>` : '') +
+      (seqs.length > 1 ? `<select id="rn-seq" aria-label="${escAttr(tr('rnSeqPick'))}">${seqs.map(q => `<option value="${q.id}"${q.id === rnSeq ? ' selected' : ''}>${esc(seqName(q))}</option>`).join('')}</select>` : '') +
+      `<button type="button" data-ruse="new"${seqs.length ? '' : ' class="primary"'}>${esc(tr('rnNew'))}</button>`;
+    rnFill();
+  }
+  /** Rebuild after a choice; the scroll position and the focus stay. */
+  function rnRebuild(sel) {
+    const top = $('rn-body').scrollTop;
+    rnSave(); rnMsg(''); rnBuild();
+    $('rn-body').scrollTop = top;
+    const el = sel && $('rn-body').querySelector(sel);
+    if (el) el.focus({ preventScroll: true });
+  }
+  function rnSave() { try { localStorage.setItem(RN_KEY, JSON.stringify(R)); } catch (e) { /* storage unavailable */ } }
+  /**
+   * Take the result over: the airflow of the sequence (at the supply air, the point before the room) and the loads of its room step.
+   * Without q a new sequence: supply air → room. A sequence without a room step gets one at its end.
+   */
+  function rnUse(q) {
+    const o = rnCalc();
+    if (!(o.supply > 0)) return;
+    const room = { key: 'roomQs', val: o.qs, lkind: 'water', lat: o.mw, tRoom: R.t, rhRoom: Math.min(1, P.state(o.room.t, o.room.W, pressure()).RH) };
+    const fresh = !q;
+    if (fresh) {
+      const s = o.sup || { t: R.t, W: o.room.W }, pt = addPoint(s.t, s.W, tr('rnSupplyName'));
+      pt.keys = ['t', 'RH'];
+      q = newSeq([pt.id]);
+    }
+    let k = q.pts.length - 1;
+    while (k > 0 && !isType(ptById(q.pts[k]), 'room')) k--;
+    const had = k > 0;
+    if (!had) {
+      const prev = ptById(q.pts[q.pts.length - 1]), pt = addPoint(prev.t, prev.W, tr('rnRoom'));
+      pt.step = { from: prev.id, type: 'room', key: 'roomQs', val: 0, lkind: 'water', lat: 0 };
+      q.pts.push(pt.id);
+      k = q.pts.length - 1;
+    }
+    const pt = ptById(q.pts[k]);
+    Object.assign(pt.step, room);
+    q.flow.kind = U.def('flow').kind;
+    q.flow.ref = k - 1;
+    q.flow.val = q.flow.kind === 'mass' ? o.m : o.supply;
+    const w = restructured();
+    open.add('p' + pt.id);
+    $('calc').close();
+    msg('seq-msg', [tr(fresh ? 'rnMsgNew' : had ? 'rnMsgSet' : 'rnMsgAdded', { s: seqName(q), v: rnFlow(o.supply, o) })].concat(w).join(' '), !w.length);
+    refresh();
+    focusRow('p' + pt.id);
+  }
+  function calcTab(k, focus) {
+    for (const x of ['air', 'room']) {
+      const on = x === k, b = $('calc-tab-' + x);
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+      $('calc-pane-' + x).hidden = !on;
+      if (on && focus) b.focus();
+    }
+    if (k === 'room') rnBuild();
+  }
+  function setupRoomNeeds() {
+    const body = $('rn-body');
+    for (const x of ['air', 'room']) $('calc-tab-' + x).addEventListener('click', () => calcTab(x));
+    document.querySelector('.calc-tabs').addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); calcTab($('calc-pane-air').hidden ? 'air' : 'room', true); }
+    });
+    /** Read a number field; false (with a message when final) if it cannot be used. */
+    const read = (el, final) => {
+      const k = el.dataset.rn, u = rnUnit(k), v = parseNum(el.value), si = (v - (u.o || 0)) / u.f;
+      if (isFinite(v) && RN.inRange(k, si)) {
+        rnMsg('');
+        // leaving a field without typing keeps the exact value behind the rounded display
+        if (el.value !== rnShow(k)) {
+          R[k] = si;
+          if (k === 'n' || k === 'a' || k === 'hr') R.touched[k] = true;
+          if ((k === 'rp' || k === 'ra') && R.std !== 'own') { R.std = 'own'; if (final) return true; }
+        }
+        rnSave(); rnFill();
+        return true;
+      }
+      if (final) {
+        const [lo, hi] = RN.LIMITS[k].map(x => fmt(x * u.f + (u.o || 0), Math.min(u.d, 2)));
+        rnMsg(isFinite(v) ? tr('errRnRange', { a: lo, b: hi }) : tr('errNumbers'), false, el);
+      }
+      return false;
+    };
+    body.addEventListener('input', e => { if (e.target.dataset.rn) read(e.target, false); });
+    body.addEventListener('change', e => {
+      const el = e.target, d = el.dataset;
+      if (d.rn) {
+        if (!read(el, true)) return;
+        el.value = rnShow(d.rn);
+        if (d.rn === 'rp' || d.rn === 'ra') { const s = body.querySelector('[data-rs="std"]'); if (s && s.value !== R.std) rnRebuild(); }
+      } else if (d.ron) { R.on[d.ron] = el.checked; rnSave(); rnMsg(''); rnFill(); }
+      else if (d.rs) {
+        const k = d.rs, v = el.value;
+        if (k === 'type') R = RN.changeType(R, v);
+        else {
+          if (k === 'ou') { if (v === 'tot') R.ok = R.ow * R.a / 1000; else R.ow = R.ok * 1000 / R.a; }
+          R[k] = v;
+          RN.setRates(R);
+          if (k === 'cat') R.ppm = RN.EN_CO2[v];
+        }
+        rnRebuild(`[data-rs="${k}"]`);
+      }
+    });
+    body.addEventListener('click', e => {
+      const b = e.target.closest('[data-rx]');
+      if (!b) return;
+      const id = b.dataset.rx;
+      if (!rnOpen.delete(id)) rnOpen.add(id);
+      rnRebuild(`[data-rx="${id}"]`);
+      if (rnOpen.has(id)) $('rn-need-' + id).scrollIntoView({ block: 'nearest' });
+    });
+    body.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); e.target.blur(); } });
+    $('rn-foot').addEventListener('change', e => { if (e.target.id === 'rn-seq') rnSeq = +e.target.value; });
+    $('rn-foot').addEventListener('click', e => {
+      const b = e.target.closest('[data-ruse]');
+      if (b) rnUse(b.dataset.ruse === 'new' ? null : seqById(rnSeq));
+    });
+  }
+
   /* ---------- init ---------- */
   S.seqs.forEach(q => { q.flow.kind = U.def('flow').kind; });
   recalcAll();
@@ -2542,6 +2780,7 @@
   wire();
   setupChartEvents();
   setupCalc();
+  setupRoomNeeds();
   applyLanguage();
   refresh();
 })();
